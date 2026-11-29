@@ -36,6 +36,8 @@ jobs:
       DB_NAME: commerce_test # ← 다시 추가 (REQUIRED_ENV에 있음)
       DB_NAME_TEST: commerce_test
       JWT_SECRET: test_jwt_secret
+      TOSS_SECRET_KEY: test_toss_secret_key
+      TOSS_WEBHOOK_SECRET: test_webhook_secret_1234
 
     steps:
       - uses: actions/checkout@v4

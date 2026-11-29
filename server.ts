@@ -36,6 +36,7 @@ const REQUIRED_ENV = [
   'DB_PASSWORD',
   'DB_NAME',
   'TOSS_SECRET_KEY',
+  'TOSS_WEBHOOK_SECRET',
 ];
 const missingEnv = REQUIRED_ENV.filter((key) => !process.env[key]);
 if (missingEnv.length > 0) {
@@ -89,7 +90,14 @@ const asyncHandler =
   (req, res, next) =>
     Promise.resolve(fn(req, res, next)).catch(next);
 
-app.use(express.json({ limit: '10kb' }));
+app.use(
+  express.json({
+    limit: '10kb',
+    verify: (req, _res, buf) => {
+      (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  }),
+);
 app.use(express.static('public'));
 
 const swaggerSpec = swaggerJsdoc({

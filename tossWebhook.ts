@@ -3,7 +3,7 @@ import crypto from 'crypto';
 
 const FIVE_MIN_MS = 5 * 60 * 1000;
 
-export function verifyWebhoosSignature(
+export function verifyWebhookSignature(
   rawBody: Buffer,
   headers: { signature?: string; transmissionTime?: string },
   secret: string,

@@ -11,6 +11,6 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node", "jest"]
   },
-  "include": ["server.ts", "db.ts", "__tests__"],
+  "include": ["server.ts", "db.ts", "__tests__", "tossWebhook.ts"],
   "exclude": ["node_modules", "dist"]
 }

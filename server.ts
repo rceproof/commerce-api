@@ -11,6 +11,7 @@ import swaggerUi from 'swagger-ui-express';
 import swaggerJsdoc from 'swagger-jsdoc';
 import { randomUUID } from 'crypto';
 import * as tossClient from './tossClient';
+import { verifyWebhookSignature } from './tossWebhook';
 
 declare global {
   namespace Express {
@@ -736,6 +737,39 @@ app.post(
     } finally {
       client.release();
     }
+  }),
+);
+
+// 토스 webhook 수신 — 서명 검증 후 결제 상태 동기화
+app.post(
+  '/webhooks/toss',
+  asyncHandler(async (req, res) => {
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+    if (!rawBody) return res.status(400).end();
+
+    // ① 서명 검증 (위조·재전송 차단)
+    const valid = verifyWebhookSignature(
+      rawBody,
+      {
+        signature: req.header('tosspayments-webhook-signature'),
+        transmissionTime: req.header('tosspayments-webhook-transmission-time'),
+      },
+      process.env.TOSS_WEBHOOK_SECRET!,
+    );
+    if (!valid) return res.status(401).json({ error: '유효하지 않은 서명' });
+
+    // ② 결제 상태 이벤트만 처리 (스키마가 허용하는 상태로만 동기화)
+    const { eventType, data } = req.body ?? {};
+    const allowed = ['DONE', 'CANCELED', 'FAILED'];
+    if (eventType === 'PAYMENT_STATUS_CHANGED' && data?.orderId && allowed.includes(data?.status)) {
+      await pool.query('UPDATE payments SET status = $1 WHERE order_uid = $2', [
+        data.status,
+        data.orderId,
+      ]);
+    }
+
+    // ③ 10초 내 200 반환 (안 주면 토스가 최대 7회 재시도)
+    res.status(200).json({ received: true });
   }),
 );
 

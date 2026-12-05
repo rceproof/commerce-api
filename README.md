@@ -215,6 +215,11 @@ npm test
   - 결과: `npm audit --omit=dev` **운영 취약점 0건**, 테스트 24건 통과.
   - 개발 의존성(`jest` → `picomatch` ReDoS, GHSA-fc5q-39xc-vjpf)은 **전 버전 영향·업스트림 패치 부재**이고 테스트 전용(`--omit=dev` 빌드라 운영 미포함)이라 수용. 패치 공개 시 상향.
 
+- **2026-12-06** — 파일 업로드 의존성(`multer`·`sharp`) 추가 중 발견한 취약점 해결
+  - **cross-spawn** (Critical, GHSA-ghv9-86vm-4v8m 외): Windows에서 배치파일 실행 시 command/argument injection. 빌드·개발 도구의 전이 의존성이고 런타임(Linux)에선 미사용이나, `npm audit fix`(semver 호환)로 선제 패치.
+  - **minimatch** (Low, GHSA-3924-r96c-gp9w): shared matcher cache의 proto key 우회. `overrides`를 11.0.9 → **11.0.10**(패치판)으로 상향.
+  - 결과: `npm audit` **0건**, 테스트 35건 통과.
+
 ### 배포 이미지 하드닝
 
 운영 배포(Docker)를 공격자 관점으로 점검해 **공격면과 노출 정보를 최소화**했다.

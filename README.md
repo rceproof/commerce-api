@@ -28,7 +28,7 @@ npm start       # 운영 실행 (빌드된 dist/server.js)
 npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 ```
 
-필요한 환경변수(`.env`): `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_NAME_TEST`, `TOSS_SECRET_KEY`, `TOSS_WEBHOOK_SECRET`
+필요한 환경변수(`.env`): `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_NAME_TEST`, `TOSS_SECRET_KEY`, `TOSS_WEBHOOK_SECRET` · (선택) `STORAGE_DRIVER`(기본 `local`)
 
 실행 후 http://localhost:3000 접속
 
@@ -47,9 +47,10 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 - [x] 배포 (Docker, AWS EC2)
 - [x] 배포 이미지 하드닝 (운영 문서 비노출, 비권한 실행, 이미지 경량화)
 - [x] 부하 테스트 (k6 — /orders ~2,300 RPS, 한계점·병목 분석)
-- [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제·보안·webhook 시나리오 35건)
+- [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제·보안·webhook·업로드 시나리오 41건)
 - [x] PG 결제 연동 (토스페이먼츠 — 결제 시작·승인, 멱등성 3겹, 변조 2중 방어)
 - [x] webhook 수신 + 서명 검증 (HMAC-SHA256·재전송 방어·상태 동기화)
+- [x] 파일 업로드 보안 (매직바이트 검증·sharp 재인코딩·스토리지 추상화)
 
 ## 결제 (토스페이먼츠 PG 연동)
 
@@ -95,9 +96,27 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 
 - 현재는 토스 승인 호출 동안 행 잠금을 유지한다. 대규모 트래픽에선 `PROCESSING` 상태로 커밋 후 외부 호출하는 방식으로 커넥션 점유를 줄일 수 있다.
 
+## 파일 업로드 (보안)
+
+이미지 업로드를 **다층 방어**로 처리한다. 업로드는 공격 표면이 넓어(확장자 위조, 압축 폭탄, 이미지에 숨긴 스크립트) 한 겹으로 막지 않는다.
+
+`POST /uploads` (인증 필요) — 흐름: 인증 → rate limit → 용량/형식 검사 → 재인코딩 → 저장
+
+| 위협                        | 방어                                                                                          |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| 확장자·content-type 위조    | **매직바이트**(파일 시그니처)로 실제 형식 판별 — jpg/png/webp만 허용, SVG 등 차단             |
+| 숨긴 payload(polyglot)      | **sharp 재인코딩** — 원본을 버리고 webp로 다시 생성, 이미지 외 데이터 제거                     |
+| 압축 폭탄(decompression bomb) | `limitInputPixels`(~24MP)로 픽셀 수 상한 — 작은 용량이 메모리를 폭발시키는 것 방어            |
+| 용량 남용                   | multer `fileSize` 2MB 제한 → 초과 시 `413`                                                    |
+| 업로드 반복 남용            | `express-rate-limit` 1시간 20회 → 초과 시 `429`                                               |
+| 경로 조작·덮어쓰기          | 저장 파일명을 `randomUUID`로 생성 — 원본 파일명 미사용                                         |
+| 저장소 교체                 | `StorageService` 인터페이스로 추상화 — `STORAGE_DRIVER`로 로컬↔S3 전환 (어댑터 패턴)           |
+
+- 매직바이트 유닛 테스트 6건 — jpg/png/webp 판별 + 텍스트·WAV(RIFF만)·짧은 버퍼 거부
+
 ## 테스트
 
-Jest + Supertest + ts-jest 기반 통합 테스트 **29건**. 기능뿐 아니라 **공격 시나리오**를 함께 검증한다.
+Jest + Supertest + ts-jest 기반 테스트 **41건**. 기능뿐 아니라 **공격 시나리오**를 함께 검증한다.
 
 ### 커버리지
 

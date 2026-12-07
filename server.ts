@@ -110,7 +110,15 @@ const swaggerSpec = swaggerJsdoc({
     info: {
       title: 'Commerce API',
       version: '1.0.0',
-      description: '주문, 결제, 포인트 커머스 백엔드 API',
+      description: [
+        '주문·결제·포인트를 처리하는 커머스 백엔드 API입니다.',
+        '',
+        '### 🔐 인증이 필요한 API 사용법',
+        '1. `POST /login`에서 **Try it out** → 예시에 테스트 계정이 미리 입력돼 있음 → **Execute**',
+        '2. 응답의 `token` 값 복사',
+        '3. 우측 상단 **Authorize** 버튼 클릭 → 토큰 붙여넣기 → Authorize',
+        '4. 이제 🔒 표시된 API를 바로 호출 가능',
+      ].join('\n'),
     },
     components: {
       securitySchemes: {
@@ -149,7 +157,7 @@ app.get('/', (req, res) => {
  *            properties:
  *              email:
  *                type: string
- *                example: test@example.com
+ *                example: newuser@example.com
  *              password:
  *                type: string
  *                example: password123

@@ -12,6 +12,9 @@ import swaggerJsdoc from 'swagger-jsdoc';
 import { randomUUID } from 'crypto';
 import * as tossClient from './tossClient';
 import { verifyWebhookSignature } from './tossWebhook';
+import multer from 'multer';
+import { uploadImage, uploadLimiter, detectImageExt, reencodeImage } from './upload';
+import { storage } from './storage/storageService';
 
 declare global {
   namespace Express {
@@ -740,7 +743,22 @@ app.post(
   }),
 );
 
-// 토스 webhook 수신 — 서명 검증 후 결제 상태 동기화
+/**
+ * @swagger
+ * /webhooks/toss:
+ *   post:
+ *     summary: 토스 결제 webhook 수신 (서버 간 호출 — 토스가 호출)
+ *     description: tosspayments-webhook-signature 헤더로 서명 검증 후 결제 상태 동기화. 외부(토스) 호출 전용.
+ *     tags: [webhook]
+ *     responses:
+ *       200:
+ *         description: 수신 완료
+ *       400:
+ *         description: 원본 바디 없음
+ *       401:
+ *         description: 유효하지 않은 서명
+ */
+
 app.post(
   '/webhooks/toss',
   asyncHandler(async (req, res) => {
@@ -772,6 +790,67 @@ app.post(
     res.status(200).json({ received: true });
   }),
 );
+
+/**
+ * @swagger
+ * /uploads:
+ *   post:
+ *     summary: 이미지 업로드
+ *     tags: [업로드]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         multipart/form-data:
+ *           schema:
+ *             type: object
+ *             required: [image]
+ *             properties:
+ *               image:
+ *                 type: string
+ *                 format: binary
+ *                 description: jpg/png/webp 이미지 (최대 2MB)
+ *     responses:
+ *       201:
+ *         description: 업로드 성공 (재인코딩된 webp 저장)
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 filename:
+ *                   type: string
+ *                   example: 3f2a....webp
+ *       400:
+ *         description: 파일 없음 · 허용되지 않은 형식 · 이미지 처리 실패
+ *       401:
+ *         description: 인증 실패
+ *       413:
+ *         description: 파일 용량 초과 (최대 2MB)
+ *       429:
+ *         description: 업로드 요청 과다 (rate limit)
+ */
+
+app.post('/uploads', authenticateToken, uploadLimiter, (req: Request, res: Response) => {
+  uploadImage(req, res, async (err: unknown) => {
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: '파일이 너무 큽니다 (최대 2MB)' });
+    }
+    if (err) return res.status(400).json({ error: '업로드 실패' });
+    if (!req.file) return res.status(400).json({ error: '파일(image)이 없습니다' });
+    if (!detectImageExt(req.file.buffer)) {
+      return res.status(400).json({ error: '허용되지 않은 형식 (jpg/png/webp만)' });
+    }
+    try {
+      const clean = await reencodeImage(req.file.buffer);
+      const filename = await storage.save(clean, 'webp');
+      res.status(201).json({ filename });
+    } catch {
+      return res.status(400).json({ error: '이미지 처리 실패 (손상·과대 이미지)' });
+    }
+  });
+});
 
 /**
  * @swagger

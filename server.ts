@@ -118,6 +118,10 @@ const swaggerSpec = swaggerJsdoc({
         '2. 응답의 `token` 값 복사',
         '3. 우측 상단 **Authorize** 버튼 클릭 → 토큰 붙여넣기 → Authorize',
         '4. 이제 🔒 표시된 API를 바로 호출 가능',
+        '',
+        '### 💳 결제 데모 (브라우저)',
+        '토스 결제창은 Swagger로 테스트할 수 없어 별도 페이지로 제공합니다.',
+        '➡️ **[결제 데모 페이지 열기](/checkout.html)** — 로그인 → 주문 선택 → 테스트 결제까지 한 번에',
       ].join('\n'),
     },
     components: {
@@ -130,10 +134,11 @@ const swaggerSpec = swaggerJsdoc({
       },
     },
   },
-  apis: ['./server.ts', './dist/server.js'],
+  apis: ['./server.ts'],
 });
 
-if (process.env.NODE_ENV !== 'production') {
+// 포트폴리오: 운영에서도 API 문서 공개 (ENABLE_DOCS=false면 끔)
+if (process.env.ENABLE_DOCS !== 'false') {
   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 }
 
@@ -157,10 +162,10 @@ app.get('/', (req, res) => {
  *            properties:
  *              email:
  *                type: string
- *                example: newuser@example.com
+ *                example: test@example.com
  *              password:
  *                type: string
- *                example: password123
+ *                example: test1234
  *    responses:
  *     201:
  *       description: 회원가입 성공
@@ -585,7 +590,7 @@ app.post(
  *            properties:
  *              orderId:
  *                type: integer
- *                example: 1
+ *                example: 10
  *    responses:
  *      201:
  *        description: 결제 생성 성공 (order_uid, amount 반환 - 프론트엔드 토스 SDK로 전달)
@@ -648,6 +653,7 @@ app.post(
  * /payments/confirm:
  *  post:
  *    summary: 결제 승인 (금액 대조 + 토스 최종 승인)
+ *    description: "paymentKey는 토스 결제창에서 발급되어 Swagger로는 직접 성공 호출이 불가합니다. 전체 플로우는 [결제 데모](/checkout.html)에서 테스트하세요. (금액 대조·멱등성 방어는 서버에서 강제됩니다)"
  *    tags: [결제]
  *    security:
  *      - bearerAuth: []
@@ -762,7 +768,7 @@ app.post(
  * /webhooks/toss:
  *   post:
  *     summary: 토스 결제 webhook 수신 (서버 간 호출 — 토스가 호출)
- *     description: tosspayments-webhook-signature 헤더로 서명 검증 후 결제 상태 동기화. 외부(토스) 호출 전용.
+ *     description: "토스 서버가 호출하는 server-to-server 엔드포인트입니다. 서명(tosspayments-webhook-signature) 검증이 포함되어 직접 호출 테스트 대상이 아니며, 검증 로직은 자동 테스트(tossWebhook.test.ts)로 검증됩니다."
  *     tags: [webhook]
  *     responses:
  *       200:

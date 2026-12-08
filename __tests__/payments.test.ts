@@ -8,6 +8,11 @@ import app from '../server';
 import pool from '../db';
 import * as tossClient from '../tossClient';
 
+interface OrderRow {
+  order_id: number;
+  paid: boolean;
+}
+
 const mockedConfirm = jest.mocked(tossClient.confirmPayment); // 타입 있는 목 핸들
 
 async function createTestUser(email: string, password = 'password123#') {
@@ -117,8 +122,54 @@ describe('POST /payments/confirm (결제 승인 — 토스 목킹)', () => {
 
     expect(res.status).toBe(502);
   });
+});
 
-  afterAll(async () => {
-    await pool.end();
+describe('GET /orders (결제완료 여부 paid)', () => {
+  let token: string;
+
+  beforeAll(async () => {
+    const u = await createTestUser('orders-paid@example.com');
+    token = u.token;
+    // 주문 생성에 포인트가 필요해서 충전
+    await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 100000 });
   });
+
+  it('GET /orders가 결제완료 여부(paid)를 올바르게 반환한다', async () => {
+    // 주문 생성 → 아직 미결제
+    const orderRes = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ productId: 2, quantity: 1 });
+    const orderId = orderRes.body.order_id;
+
+    // DONE 결제 1건 직접 삽입 (paid 플래그만 격리 검증)
+    await pool.query(
+      "INSERT INTO payments (order_id, order_uid, amount, status) VALUES ($1, $2, 25000, 'DONE')",
+      [orderId, randomUUID()],
+    );
+
+    const res = await request(app).get('/orders?limit=100').set('Authorization', `Bearer ${token}`);
+
+    const found = (res.body.data as OrderRow[]).find((o) => o.order_id === orderId);
+    expect(found?.paid).toBe(true); // DONE 결제 있으니 true
+  });
+
+  it('결제 없는 주문은 paid가 false', async () => {
+    const orderRes = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ productId: 2, quantity: 1 });
+
+    const res = await request(app).get('/orders?limit=100').set('Authorization', `Bearer ${token}`);
+
+    const found = (res.body.data as OrderRow[]).find((o) => o.order_id === orderRes.body.order_id);
+    expect(found?.paid).toBe(false); // 결제 없으니 false
+  });
+});
+
+afterAll(async () => {
+  await pool.end();
 });

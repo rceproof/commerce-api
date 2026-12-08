@@ -27,6 +27,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD}
       DB_NAME: ${DB_NAME}
       JWT_SECRET: ${JWT_SECRET}
+      TOSS_SECRET_KEY: ${TOSS_SECRET_KEY}
+      TOSS_WEBHOOK_SECRET: ${TOSS_WEBHOOK_SECRET}
       NODE_ENV: production
     depends_on:
       db:

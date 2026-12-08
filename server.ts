@@ -395,8 +395,14 @@ app.get(
     const total = Number(countResult.rows[0].count);
 
     // 해당 페이지 데이터만 (IDOR 방어: userId는 토큰에서)
+    // paid: 이 주문에 DONE 결제가 있는지 — payments 테이블 EXISTS 조회로 결제완료 여부 계산
     const result = await pool.query(
-      'SELECT * FROM orders WHERE user_id = $1 ORDER BY order_id LIMIT $2 OFFSET $3',
+      `SELECT *,
+              EXISTS (
+                SELECT 1 FROM payments p
+                WHERE p.order_id = orders.order_id AND p.status = 'DONE'
+              ) AS paid
+         FROM orders WHERE user_id = $1 ORDER BY order_id LIMIT $2 OFFSET $3`,
       [userId, limit, offset],
     );
 

@@ -186,7 +186,7 @@ npm test
   - 인덱스 전: Seq Scan, 약 **8.9ms**
   - 인덱스 후(`orders_user_id_idx`): Bitmap Index Scan, 약 **0.11ms**
   - → 약 **79배** 단축
-- 인덱스 정의는 `schema.sql`에 포함.
+- 인덱스 정의는 마이그레이션(`migrations/`)에 포함.
 
 ### N+1 조회 방지 설계
 

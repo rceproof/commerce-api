@@ -38,6 +38,7 @@ jobs:
       JWT_SECRET: test_jwt_secret
       TOSS_SECRET_KEY: test_toss_secret_key
       TOSS_WEBHOOK_SECRET: test_webhook_secret_1234
+      DATABASE_URL: postgres://commerce_user:test_password@localhost:5432/commerce_test
 
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +50,7 @@ jobs:
 
       - run: npm ci
 
-      - name: 테스트 DB에 스키마 로드
-        run: psql postgresql://commerce_user:test_password@localhost:5432/commerce_test -f schema.sql
+      - name: 테스트 DB 스키마 — 마이그레이션 적용
+        run: npm run migrate:up
 
       - run: npm test

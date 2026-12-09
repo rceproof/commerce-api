@@ -11,7 +11,10 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "ts-node server.ts",
-    "test": "jest"
+    "test": "jest",
+    "migrate:up": "node-pg-migrate up",
+    "migrate:down": "node-pg-migrate down",
+    "migrate:create": "node-pg-migrate create"
   },
   "repository": {
     "type": "git",
@@ -33,6 +36,7 @@
     "jsonwebtoken": "^9.0.3",
     "ms": "^2.1.3",
     "multer": "^2.5.0",
+    "node-pg-migrate": "^9.0.1",
     "pg": "^8.23.0",
     "sharp": "^0.35.6",
     "swagger-jsdoc": "^6.3.0",

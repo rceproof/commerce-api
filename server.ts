@@ -134,7 +134,7 @@ const swaggerSpec = swaggerJsdoc({
       },
     },
   },
-  apis: ['./server.ts'],
+  apis: [process.env.NODE_ENV === 'production' ? './dist/server.js' : './server.ts'],
 });
 
 // 포트폴리오: 운영에서도 API 문서 공개 (ENABLE_DOCS=false면 끔)

@@ -866,10 +866,55 @@ app.post('/uploads', authenticateToken, uploadLimiter, (req: Request, res: Respo
       const clean = await reencodeImage(req.file.buffer);
       const filename = await storage.save(clean, 'webp');
       res.status(201).json({ filename });
-    } catch {
+    } catch (e) {
+      console.error('[upload] 재인코딩 실패:', e);
       return res.status(400).json({ error: '이미지 처리 실패 (손상·과대 이미지)' });
     }
   });
+});
+
+/**
+ * @swagger
+ * /uploads/{key}:
+ *   get:
+ *     summary: 업로드 이미지 조회 (presigned URL 발급)
+ *     tags: [업로드]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: key
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: 저장된 파일 key (uuid.webp)
+ *     responses:
+ *       200:
+ *         description: 조회 성공 (5분 유효 presigned URL 반환)
+ *       400:
+ *         description: 잘못된 key 형식
+ *       401:
+ *         description: 인증 실패
+ *       404:
+ *         description: 파일 없음
+ */
+app.get('/uploads/:key', authenticateToken, async (req: Request, res: Response) => {
+  const { key } = req.params;
+  // key는 uuid.webp 형식만 허용 (enumeration·경로조작 방어)
+  if (
+    typeof key !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/.test(key)
+  ) {
+    return res.status(400).json({ error: '잘못된 key 형식' });
+  }
+
+  try {
+    const url = await storage.getUrl(key);
+    res.json({ url });
+  } catch (e) {
+    console.error('[uploads:get] URL 발급 실패:', e);
+    return res.status(404).json({ error: '파일 없음' });
+  }
 });
 
 /**

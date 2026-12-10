@@ -850,6 +850,8 @@ app.post(
  *         description: 파일 용량 초과 (최대 2MB)
  *       429:
  *         description: 업로드 요청 과다 (rate limit)
+ *       500:
+ *         description: 저장 실패 (서버 오류)
  */
 
 app.post('/uploads', authenticateToken, uploadLimiter, (req: Request, res: Response) => {
@@ -862,13 +864,22 @@ app.post('/uploads', authenticateToken, uploadLimiter, (req: Request, res: Respo
     if (!detectImageExt(req.file.buffer)) {
       return res.status(400).json({ error: '허용되지 않은 형식 (jpg/png/webp만)' });
     }
+    // 1) 재인코딩 실패 = 클라이언트 잘못(손상·과대 이미지) → 400
+    let clean: Buffer;
     try {
-      const clean = await reencodeImage(req.file.buffer);
-      const filename = await storage.save(clean, 'webp');
-      res.status(201).json({ filename });
+      clean = await reencodeImage(req.file.buffer);
     } catch (e) {
       console.error('[upload] 재인코딩 실패:', e);
       return res.status(400).json({ error: '이미지 처리 실패 (손상·과대 이미지)' });
+    }
+
+    // 2) 저장 실패 = 서버 잘못(S3·권한·네트워크) → 500, 원인은 로그에만
+    try {
+      const filename = await storage.save(clean, 'webp');
+      res.status(201).json({ filename });
+    } catch (e) {
+      console.error('[upload] 저장 실패:', e);
+      return res.status(500).json({ error: '업로드 처리 실패' });
     }
   });
 });

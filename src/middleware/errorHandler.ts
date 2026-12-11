@@ -1,0 +1,34 @@
+import { Request, Response, NextFunction } from 'express';
+import { DatabaseError } from 'pg';
+import { AppError } from '../errors/AppError';
+import { maskEmail } from '../utils/maskEmail';
+
+// 중앙 에러 핸들러 — 모든 라우트의 에러가 next(err)로 여기 모임
+export function errorHandler(err: unknown, req: Request, res: Response, next: NextFunction) {
+  // 도메인 에러(AppError) — 서비스가 의도적으로 throw한 예상된 에러 → 상태코드+메시지 그대로
+  if (err instanceof AppError) {
+    return res.status(err.status).json({ error: err.message });
+  }
+
+  // JSON 파싱 실패 (클라이언트 요청 오류) — 서버 에러 로그 없이 400 반환
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'type' in err &&
+    err.type === 'entity.parse.failed'
+  ) {
+    return res.status(400).json({ error: '잘못된 JSON 형식입니다' });
+  }
+  // 본문 크기 초과 (대용량 payload 방어) - 서버 에러 로그 없이 413 반환
+  if (typeof err === 'object' && err !== null && 'type' in err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: '요청 본문이 너무 큽니다' });
+  }
+  // 이메일 중복 (예상된 상황) — 평문 대신 마스킹하여 기록 후 409 반환
+  if (err instanceof DatabaseError && err.code === '23505') {
+    console.warn(`중복 이메일 가입 시도: ${maskEmail(req.body?.email)}`);
+    return res.status(409).json({ error: '이미 가입된 이메일입니다' });
+  }
+  // 그 외 예기치 못한 서버 오류만 전체 로깅 후 500 반환
+  console.error(err);
+  res.status(500).json({ error: '서버 오류가 발생했습니다' });
+}

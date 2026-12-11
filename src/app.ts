@@ -11,17 +11,10 @@ import swaggerJsdoc from 'swagger-jsdoc';
 import { randomUUID } from 'crypto';
 import * as tossClient from './tossClient';
 import { verifyWebhookSignature } from './tossWebhook';
-import multer from 'multer';
-import { uploadImage, uploadLimiter, detectImageExt, reencodeImage } from './upload';
-import { storage } from './storage/storageService';
-
-declare global {
-  namespace Express {
-    interface Request {
-      user: { userId: number };
-    }
-  }
-}
+import { authenticateToken } from './middleware/auth';
+import { asyncHandler } from './middleware/asyncHandler';
+import { errorHandler } from './middleware/errorHandler';
+import uploadsRouter from './routes/uploads.routes';
 
 const app = express();
 
@@ -51,25 +44,6 @@ if (missingEnv.length > 0) {
 // 응답 시간으로 계정 존재 여부가 노출되지 않게 함
 const DUMMY_HASH = bcrypt.hashSync('dummy_password', 12);
 
-function authenticateToken(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.split(' ')[1];
-
-  if (!token) {
-    return res.status(401).json({ error: '인증 토큰이 필요합니다' });
-  }
-
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] }) as {
-      userId: number;
-    };
-    req.user = decoded;
-    next();
-  } catch (err) {
-    return res.status(403).json({ error: '유효하지 않은 토큰입니다' });
-  }
-}
-
 const loginLimiter = rateLimit({
   windowMs: ms('15m'), // 15분
   max: 5, // IP당 15분에 5회까지
@@ -87,11 +61,6 @@ const signupLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-
-const asyncHandler =
-  (fn: RequestHandler): RequestHandler =>
-  (req, res, next) =>
-    Promise.resolve(fn(req, res, next)).catch(next);
 
 app.use(
   express.json({
@@ -133,7 +102,7 @@ const swaggerSpec = swaggerJsdoc({
       },
     },
   },
-  apis: [process.env.NODE_ENV === 'production' ? './dist/server.js' : './server.ts'],
+  apis: [process.env.NODE_ENV === 'production' ? './dist/src/**/*.js' : './src/**/*.ts'],
 });
 
 // 포트폴리오: 운영에서도 API 문서 공개 (ENABLE_DOCS=false면 끔)
@@ -810,122 +779,8 @@ app.post(
   }),
 );
 
-/**
- * @swagger
- * /uploads:
- *   post:
- *     summary: 이미지 업로드
- *     tags: [업로드]
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         multipart/form-data:
- *           schema:
- *             type: object
- *             required: [image]
- *             properties:
- *               image:
- *                 type: string
- *                 format: binary
- *                 description: jpg/png/webp 이미지 (최대 2MB)
- *     responses:
- *       201:
- *         description: 업로드 성공 (재인코딩된 webp 저장)
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 filename:
- *                   type: string
- *                   example: 3f2a....webp
- *       400:
- *         description: 파일 없음 · 허용되지 않은 형식 · 이미지 처리 실패
- *       401:
- *         description: 인증 실패
- *       413:
- *         description: 파일 용량 초과 (최대 2MB)
- *       429:
- *         description: 업로드 요청 과다 (rate limit)
- *       500:
- *         description: 저장 실패 (서버 오류)
- */
-
-app.post('/uploads', authenticateToken, uploadLimiter, (req: Request, res: Response) => {
-  uploadImage(req, res, async (err: unknown) => {
-    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(413).json({ error: '파일이 너무 큽니다 (최대 2MB)' });
-    }
-    if (err) return res.status(400).json({ error: '업로드 실패' });
-    if (!req.file) return res.status(400).json({ error: '파일(image)이 없습니다' });
-    if (!detectImageExt(req.file.buffer)) {
-      return res.status(400).json({ error: '허용되지 않은 형식 (jpg/png/webp만)' });
-    }
-    // 1) 재인코딩 실패 = 클라이언트 잘못(손상·과대 이미지) → 400
-    let clean: Buffer;
-    try {
-      clean = await reencodeImage(req.file.buffer);
-    } catch (e) {
-      console.error('[upload] 재인코딩 실패:', e);
-      return res.status(400).json({ error: '이미지 처리 실패 (손상·과대 이미지)' });
-    }
-
-    // 2) 저장 실패 = 서버 잘못(S3·권한·네트워크) → 500, 원인은 로그에만
-    try {
-      const filename = await storage.save(clean, 'webp');
-      res.status(201).json({ filename });
-    } catch (e) {
-      console.error('[upload] 저장 실패:', e);
-      return res.status(500).json({ error: '업로드 처리 실패' });
-    }
-  });
-});
-
-/**
- * @swagger
- * /uploads/{key}:
- *   get:
- *     summary: 업로드 이미지 조회 (presigned URL 발급)
- *     tags: [업로드]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: key
- *         required: true
- *         schema:
- *           type: string
- *         description: 저장된 파일 key (uuid.webp)
- *     responses:
- *       200:
- *         description: 조회 성공 (5분 유효 presigned URL 반환)
- *       400:
- *         description: 잘못된 key 형식
- *       401:
- *         description: 인증 실패
- *       404:
- *         description: 파일 없음
- */
-app.get('/uploads/:key', authenticateToken, async (req: Request, res: Response) => {
-  const { key } = req.params;
-  // key는 uuid.webp 형식만 허용 (enumeration·경로조작 방어)
-  if (
-    typeof key !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/.test(key)
-  ) {
-    return res.status(400).json({ error: '잘못된 key 형식' });
-  }
-
-  try {
-    const url = await storage.getUrl(key);
-    res.json({ url });
-  } catch (e) {
-    console.error('[uploads:get] URL 발급 실패:', e);
-    return res.status(404).json({ error: '파일 없음' });
-  }
-});
+// 업로드 도메인 (routes/services로 분리)
+app.use(uploadsRouter);
 
 /**
  * @swagger
@@ -1130,36 +985,6 @@ app.use((req, res) => {
   res.status(404).json({ error: '요청하신 경로를 찾을 수 없습니다' });
 });
 
-// 로그에 개인정보(이메일)를 남기지 않기 위한 마스킹: user@example.com → u***@example.com
-function maskEmail(email?: string): string {
-  if (!email || typeof email !== 'string') return '(unknown)';
-  const [local, domain] = email.split('@');
-  if (!domain) return '***';
-  return `${local.slice(0, 1)}***@${domain}`;
-}
-
-app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
-  // JSON 파싱 실패 (클라이언트 요청 오류) — 서버 에러 로그 없이 400 반환
-  if (
-    typeof err === 'object' &&
-    err !== null &&
-    'type' in err &&
-    err.type === 'entity.parse.failed'
-  ) {
-    return res.status(400).json({ error: '잘못된 JSON 형식입니다' });
-  }
-  // 본문 크기 초과 (대용량 payload 방어) - 서버 에러 로그 없이 413 반환
-  if (typeof err === 'object' && err !== null && 'type' in err && err.type === 'entity.too.large') {
-    return res.status(413).json({ error: '요청 본문이 너무 큽니다' });
-  }
-  // 이메일 중복 (예상된 상황) — 평문 대신 마스킹하여 기록 후 409 반환
-  if (err instanceof DatabaseError && err.code === '23505') {
-    console.warn(`중복 이메일 가입 시도: ${maskEmail(req.body?.email)}`);
-    return res.status(409).json({ error: '이미 가입된 이메일입니다' });
-  }
-  // 그 외 예기치 못한 서버 오류만 전체 로깅 후 500 반환
-  console.error(err);
-  res.status(500).json({ error: '서버 오류가 발생했습니다' });
-});
+app.use(errorHandler);
 
 export default app;

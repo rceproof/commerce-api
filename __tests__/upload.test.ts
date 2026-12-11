@@ -1,4 +1,4 @@
-import { detectImageExt } from '../upload';
+import { detectImageExt } from '../src/upload';
 
 describe('detectImageExt - 매직바이트 검사', () => {
   it('JPG 시그니처(ff d8 ff)를 jpg로 판별', () => {

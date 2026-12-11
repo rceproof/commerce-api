@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { verifyWebhookSignature } from '../tossWebhook';
+import { verifyWebhookSignature } from '../src/tossWebhook';
 
 const SECRET = 'test_webhook_secret_1234';
 

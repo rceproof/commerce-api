@@ -1,4 +1,3 @@
-import cluster, { type Worker } from 'cluster';
 import express, { Request, Response, NextFunction, RequestHandler } from 'express';
 import pool from './db';
 import { DatabaseError } from 'pg';
@@ -1162,23 +1161,5 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   console.error(err);
   res.status(500).json({ error: '서버 오류가 발생했습니다' });
 });
-
-if (require.main === module) {
-  if (cluster.isPrimary) {
-    // 워커마다 DB 풀이 생기므로 워커수 X DB_POOL_MAX < Postgre max_connections(기본 100) 유지
-    const numWorkers = Number(process.env.WORKERS) || 4;
-    console.log(`Primary ${process.pid} - 워커 ${numWorkers}개 포크`);
-    for (let i = 0; i < numWorkers; i++) cluster.fork();
-
-    cluster.on('exit', (worker: Worker) => {
-      console.log(`워커 ${worker.process.pid} 종료 → 재포크`);
-      cluster.fork();
-    });
-  } else {
-    app.listen(3000, () => {
-      console.log('서버 실행중 http://localhost:3000');
-    });
-  }
-}
 
 export default app;

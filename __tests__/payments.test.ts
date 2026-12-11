@@ -3,10 +3,10 @@ import { randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 
-jest.mock('../tossClient'); // 토스 호출을 가짜(대역)로 — — 실제 PG 대신 대역으로 테스트
-import app from '../server';
-import pool from '../db';
-import * as tossClient from '../tossClient';
+jest.mock('../src/tossClient'); // 토스 호출을 가짜(대역)로 — — 실제 PG 대신 대역으로 테스트
+import app from '../src/app';
+import pool from '../src/db';
+import * as tossClient from '../src/tossClient';
 
 interface OrderRow {
   order_id: number;

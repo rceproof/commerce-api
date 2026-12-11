@@ -1,6 +1,6 @@
 import request from 'supertest';
-import app from '../server';
-import pool from '../db';
+import app from '../src/app';
+import pool from '../src/db';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 

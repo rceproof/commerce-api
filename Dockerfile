@@ -22,4 +22,4 @@ COPY --from=builder /app/migrations ./migrations
 EXPOSE 3000
 USER node
 # 서버 시작 전에 마이그레이션 적용 (멱등 — 적용할 게 없으면 바로 통과)
-CMD ["sh", "-c", "npm run migrate:up && exec node dist/server.js"]
+CMD ["sh", "-c", "npm run migrate:up && exec node dist/src/index.js"]

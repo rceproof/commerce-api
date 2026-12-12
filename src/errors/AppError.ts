@@ -36,3 +36,10 @@ export class ConflictError extends AppError {
     super(409, message);
   }
 }
+
+// 502 — 외부 결제 게이트웨이(토스) 승인 거부. detail에 원인 메시지
+export class PaymentGatewayError extends AppError {
+  constructor(public readonly detail?: string) {
+    super(502, '결제 승인 실패');
+  }
+}

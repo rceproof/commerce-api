@@ -1,0 +1,74 @@
+import pool from '../db';
+import type { PoolClient } from 'pg';
+
+// ── 결제 시작 (트랜잭션 불필요) ──
+
+// 본인 주문의 금액 (IDOR 방어). 결제 금액은 서버 orders.total에서만 — 클라 값 불신
+export async function findOrderTotal(orderId: number, userId: number): Promise<number | null> {
+  const result = await pool.query('SELECT total FROM orders WHERE order_id = $1 AND user_id = $2', [
+    orderId,
+    userId,
+  ]);
+  return result.rows[0]?.total ?? null;
+}
+
+// 이미 결제완료(DONE)된 주문인지 (중복 결제 차단)
+export async function hasDonePayment(orderId: number): Promise<boolean> {
+  const result = await pool.query(
+    "SELECT 1 FROM payments WHERE order_id = $1 AND status = 'DONE'",
+    [orderId],
+  );
+  return result.rows.length > 0;
+}
+
+// 결제 READY 행 생성 (order_uid = 추측 불가 토스 주문번호)
+export async function createReady(orderId: number, orderUid: string, amount: number) {
+  const result = await pool.query(
+    "INSERT INTO payments (order_id, order_uid, amount, status) VALUES ($1, $2, $3, 'READY') RETURNING id, order_uid, amount, status",
+    [orderId, orderUid, amount],
+  );
+  return result.rows[0];
+}
+
+// ── 결제 승인 (트랜잭션 내 실행) ──
+
+// 결제 행 조회 + 잠금 (IDOR: 본인 주문 결제만, FOR UPDATE OF p로 confirm 직렬화)
+export async function lockPaymentByUid(
+  client: PoolClient,
+  orderUid: string,
+  userId: number,
+): Promise<{ id: number; amount: number; status: string } | null> {
+  const result = await client.query(
+    `SELECT p.id, p.amount, p.status
+       FROM payments p
+       JOIN orders o ON o.order_id = p.order_id
+      WHERE p.order_uid = $1 AND o.user_id = $2
+      FOR UPDATE OF p`,
+    [orderUid, userId],
+  );
+  return result.rows[0] ?? null;
+}
+
+// 승인 실패 기록
+export async function markFailed(client: PoolClient, paymentId: number): Promise<void> {
+  await client.query("UPDATE payments SET status = 'FAILED' WHERE id = $1", [paymentId]);
+}
+
+// 승인 성공 기록 (DONE + payment_key 멱등성 키 + 승인 시각)
+export async function markDone(
+  client: PoolClient,
+  paymentId: number,
+  paymentKey: string,
+): Promise<void> {
+  await client.query(
+    "UPDATE payments SET status = 'DONE', payment_key = $1, approved_at = now() WHERE id = $2",
+    [paymentKey, paymentId],
+  );
+}
+
+// ── 웹훅 (트랜잭션 불필요) ──
+
+// 웹훅으로 받은 상태로 동기화
+export async function updateStatusByUid(orderUid: string, status: string): Promise<void> {
+  await pool.query('UPDATE payments SET status = $1 WHERE order_uid = $2', [status, orderUid]);
+}

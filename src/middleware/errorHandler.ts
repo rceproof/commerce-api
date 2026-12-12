@@ -1,13 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
 import { DatabaseError } from 'pg';
-import { AppError } from '../errors/AppError';
+import { AppError, PaymentGatewayError } from '../errors/AppError';
 import { maskEmail } from '../utils/maskEmail';
 
 // 중앙 에러 핸들러 — 모든 라우트의 에러가 next(err)로 여기 모임
 export function errorHandler(err: unknown, req: Request, res: Response, next: NextFunction) {
-  // 도메인 에러(AppError) — 서비스가 의도적으로 throw한 예상된 에러 → 상태코드+메시지 그대로
+  // 도메인 에러(AppError) — 상태코드+메시지 그대로. 502(토스 거부)는 detail도 포함
   if (err instanceof AppError) {
-    return res.status(err.status).json({ error: err.message });
+    const body: { error: string; detail?: string } = { error: err.message };
+    if (err instanceof PaymentGatewayError) {
+      body.detail = err.detail;
+    }
+    return res.status(err.status).json(body);
   }
 
   // JSON 파싱 실패 (클라이언트 요청 오류) — 서버 에러 로그 없이 400 반환

@@ -22,3 +22,10 @@ export class NotFoundError extends AppError {
     super(404, message);
   }
 }
+
+// 409 — 현재 상태와 충돌 (보유 한도 초과 등)
+export class ConflictError extends AppError {
+  constructor(message = '요청이 현재 상태와 충돌합니다') {
+    super(409, message);
+  }
+}

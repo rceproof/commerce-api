@@ -16,6 +16,7 @@ import { asyncHandler } from './middleware/asyncHandler';
 import { errorHandler } from './middleware/errorHandler';
 import uploadsRouter from './routes/uploads.routes';
 import productsRouter from './routes/products.routes';
+import pointsRouter from './routes/points.routes';
 
 const app = express();
 
@@ -796,132 +797,8 @@ app.delete(
   }),
 );
 
-/**
- * @swagger
- * /points/charge:
- *  post:
- *    summary: 포인트 충전
- *    tags: [포인트]
- *    security:
- *      - bearerAuth: []
- *    requestBody:
- *      required: true
- *      content:
- *        application/json:
- *          schema:
- *            type: object
- *            required: [amount]
- *            properties:
- *              amount:
- *                type: integer
- *                example: 100000
- *    responses:
- *      200:
- *        description: 충전 성공 (잔액 반환)
- *      400:
- *        description: 입력값 검증 실패
- *      401:
- *        description: 토큰 없음
- *      403:
- *        description: 토큰 검증 실패
- */
-
-app.post(
-  '/points/charge',
-  authenticateToken,
-  // 1건 입력 방어: 1 이상의 정수 + 1회 과도 입력/오버플로우 방어 (보유 한도 자체는 아래 SQL에서 누적 검사)
-  body('amount')
-    .isInt({ min: 1, max: 2000000 })
-    .withMessage('amount는 1 이상 200만 이하의 정수여야 합니다'),
-  asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { amount } = req.body;
-    const userId = req.user.userId;
-
-    //    테스트용 충전: 실서비스에서는 PG(포트원/토스 등)에
-    //    결제 완료를 server-to-server로 검증한 뒤에만 적립해야 함
-    //    (클라이언트의 "결제 완료"를 신뢰하지 않는 것이 핵심)
-    // 원자적 증가: 현재 포인트에 amount 더함 (동시 충전도 안전하게 누적)
-    // 선불 포인트 보유 한도: 전자금융거래법 기명식 선불전자지급수단 200만원 기준
-    // 충전 후 잔액이 200만 이하일 때만 원자적으로 증가 (조회 후 UPDATE의 race condition 방어)
-    const result = await pool.query(
-      'UPDATE users SET points = points + $1 WHERE id = $2 AND points + $1 <= 2000000 RETURNING points',
-      [amount, userId],
-    );
-
-    if (result.rows.length === 0) {
-      // UPDATE 0건: 보유 한도 초과 또는 유저 없음 - 둘을 구분
-      const exists = await pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
-      if (exists.rows.length === 0) {
-        return res.status(404).json({ error: '사용자를 찾을 수 없습니다' });
-      }
-      return res.status(409).json({ error: '충전 후 보유 한도(200만)를 초과했습니다' });
-    }
-
-    res.json({ points: result.rows[0].points });
-  }),
-);
-
-/**
- * @swagger
- * /points/use:
- *  post:
- *    summary: 포인트 사용 (차감)
- *    tags: [포인트]
- *    security:
- *      - bearerAuth: []
- *    requestBody:
- *      required: true
- *      content:
- *        application/json:
- *          schema:
- *            type: object
- *            required: [amount]
- *            properties:
- *              amount:
- *                type: integer
- *                example: 50000
- *    responses:
- *      200:
- *        description: 사용 성공 (잔액 반환)
- *      400:
- *        description: 입력값 검증 실패 또는 포인트 부족
- *      401:
- *        description: 토큰 없음
- *      403:
- *        description: 토큰 검증 실패
- */
-
-app.post(
-  '/points/use',
-  authenticateToken,
-  body('amount').isInt({ min: 1 }).withMessage('amount는 1 이상의 정수여야 합니다'),
-  asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-    const { amount } = req.body;
-    const userId = req.user.userId;
-
-    // 원자적 차감: 잔액 충분할 때만(WHERE points >= $1 차감 - 확인+차감을 한 쿼리로 (레이스컨디션 방어))
-    const result = await pool.query(
-      'UPDATE users SET points = points - $1 WHERE id = $2 AND points >= $1 RETURNING points',
-      [amount, userId],
-    );
-
-    if (result.rows.length === 0) {
-      // 0건 = 잔액 부족 (WHERE 조건에 안 맞아 아무것도 안 바뀜)
-      return res.status(400).json({ error: '포인트가 부족합니다' });
-    }
-
-    res.json({ points: result.rows[0].points });
-  }),
-);
+// 포인트 도메인 (routes/service/repository로 분리)
+app.use(pointsRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: '요청하신 경로를 찾을 수 없습니다' });

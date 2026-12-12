@@ -72,6 +72,16 @@ const swaggerSpec = swaggerJsdoc({
         },
       },
     },
+    // 태그(API 그룹) 표시 순서 고정 — 파일 분리(glob 스캔) 후에도 문서 순서 유지
+    tags: [
+      { name: '인증' },
+      { name: '상품' },
+      { name: '주문' },
+      { name: '결제' },
+      { name: 'webhook' },
+      { name: '업로드' },
+      { name: '포인트' },
+    ],
   },
   apis: [process.env.NODE_ENV === 'production' ? './dist/src/**/*.js' : './src/**/*.ts'],
 });

@@ -1,6 +1,9 @@
 import express from 'express';
+import pinoHttp from 'pino-http';
+import { randomUUID } from 'crypto';
 import swaggerUi from 'swagger-ui-express';
 import swaggerJsdoc from 'swagger-jsdoc';
+import logger from './logger';
 import { errorHandler } from './middleware/errorHandler';
 import uploadsRouter from './routes/uploads.routes';
 import productsRouter from './routes/products.routes';
@@ -29,9 +32,26 @@ const REQUIRED_ENV = [
 ];
 const missingEnv = REQUIRED_ENV.filter((key) => !process.env[key]);
 if (missingEnv.length > 0) {
-  console.error(`필수 환경변수가 설정되지 않았습니다: ${missingEnv.join(', ')}`);
+  logger.fatal(`필수 환경변수가 설정되지 않았습니다: ${missingEnv.join(', ')}`);
   process.exit(1);
 }
+
+// 요청 로깅 — 요청마다 req_id 부여, 완료 시 method·url·status·응답시간·userId 기록
+app.use(
+  pinoHttp({
+    logger,
+    // nginx/LB가 넘긴 correlation id가 있으면 이어받고, 없으면 새로 발급
+    genReqId: (req) => (req.headers['x-request-id'] as string) || randomUUID(),
+    // 인증된 요청이면 userId도 함께 (auth 미들웨어가 req.user 세팅 후 응답 시점에 읽힘)
+    customProps: (req) => ({
+      userId: (req as unknown as { user?: { userId: number } }).user?.userId,
+    }),
+    // swagger UI 정적 에셋 요청은 로그 노이즈라 제외
+    autoLogging: {
+      ignore: (req) => req.url?.startsWith('/api-docs') === true || req.url === '/favicon.ico',
+    },
+  }),
+);
 
 app.use(
   express.json({

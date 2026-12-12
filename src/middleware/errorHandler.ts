@@ -29,10 +29,10 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
   }
   // 이메일 중복 (예상된 상황) — 평문 대신 마스킹하여 기록 후 409 반환
   if (err instanceof DatabaseError && err.code === '23505') {
-    console.warn(`중복 이메일 가입 시도: ${maskEmail(req.body?.email)}`);
+    req.log.warn({ email: maskEmail(req.body?.email) }, '중복 이메일 가입 시도');
     return res.status(409).json({ error: '이미 가입된 이메일입니다' });
   }
-  // 그 외 예기치 못한 서버 오류만 전체 로깅 후 500 반환
-  console.error(err);
+  // 그 외 예기치 못한 서버 오류만 전체 로깅(req_id 포함) 후 500 반환
+  req.log.error({ err }, '처리되지 않은 서버 오류');
   res.status(500).json({ error: '서버 오류가 발생했습니다' });
 }

@@ -15,6 +15,7 @@ import { authenticateToken } from './middleware/auth';
 import { asyncHandler } from './middleware/asyncHandler';
 import { errorHandler } from './middleware/errorHandler';
 import uploadsRouter from './routes/uploads.routes';
+import productsRouter from './routes/products.routes';
 
 const app = express();
 
@@ -248,67 +249,8 @@ app.get('/me', authenticateToken, (req, res) => {
   res.json({ user: req.user });
 });
 
-/**
- * @swagger
- * /products:
- *  get:
- *   summary: 상품 목록 조회
- *   tags: [상품]
- *   responses:
- *     200:
- *       description: 상품 목록 반환
- */
-
-app.get(
-  '/products',
-  asyncHandler(async (req, res) => {
-    const result = await pool.query('SELECT * FROM products ORDER BY id');
-    res.json(result.rows);
-  }),
-);
-
-/**
- * @swagger
- * /products/{id}:
- *    get:
- *      summary: 상품 상세 조회
- *      tags: [상품]
- *      parameters:
- *        - in: path
- *          name: id
- *          required: true
- *          schema:
- *            type: integer
- *          description: 상품 ID
- *      responses:
- *        200:
- *          description: 상품 정보 반환
- *        400:
- *          description: 잘못된 ID 형식
- *        404:
- *          description: 상품 없음
- */
-
-app.get(
-  '/products/:id',
-  param('id').isInt({ min: 1 }).withMessage('id는 1 이상의 정수여야 합니다'),
-  asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const id = Number(req.params.id);
-
-    const result = await pool.query('SELECT * FROM products WHERE id = $1', [id]);
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: '상품을 찾을 수 없습니다' });
-    }
-
-    res.json(result.rows[0]);
-  }),
-);
+// 상품 도메인 (routes/service/repository로 분리)
+app.use(productsRouter);
 
 /**
  * @swagger

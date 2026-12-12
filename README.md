@@ -1,7 +1,7 @@
 # Commerce API
 
-주문·결제·포인트를 처리하는 백엔드 API 서버입니다.
-웹 모의해킹 경력을 바탕으로 안전한 API 설계(결제 트랜잭션 보안, 접근 통제, SQL 인젝션 방어)에 중점을 둡니다.
+실제 PG 결제·포인트 트랜잭션을 다루는 커머스 백엔드 API.
+보안 진단 경력을 살려 결제 위변조·동시성·접근통제를 서버에서 다층 방어하고, 레이어링 구조로 설계해 Docker로 EC2에 배포했습니다.
 
 ## 라이브 데모
 
@@ -22,6 +22,8 @@ EC2에 배포된 실제 서버에서 바로 체험할 수 있습니다.
 > 토스 **테스트 모드**라 실제 결제는 일어나지 않습니다. 이미 결제완료된 주문을 다시 선택하면 `409`(중복 결제 방어)를 직접 확인할 수 있습니다.
 
 ## 아키텍처
+
+### 배포 구성
 
 모든 구성요소를 Docker Compose로 묶어 EC2 단일 인스턴스에 배포.
 
@@ -45,6 +47,44 @@ EC2에 배포된 실제 서버에서 바로 체험할 수 있습니다.
         └─ 전체 Docker Compose 오케스트레이션
 ```
 
+### 애플리케이션 구조 (레이어링)
+
+도메인별로 **routes → service → repository** 3계층으로 분리. 책임이 한 방향으로만 의존한다.
+
+```text
+요청
+  │
+  ▼
+routes/        HTTP 입출력 + 입력 검증 (express-validator)
+  │            └ 비즈니스 규칙·상태코드는 모름
+  ▼
+services/      비즈니스 규칙 + 트랜잭션(BEGIN/COMMIT/ROLLBACK) 소유
+  │            └ 실패는 도메인 에러(AppError)를 throw
+  ▼
+repositories/  SQL만 (읽기=pool, 트랜잭션=client 주입)
+  │
+  ▼
+PostgreSQL
+```
+
+- **의존 방향 단방향** — repository는 `req`/`res`를 모르고, service는 `express`를 모름 → service를 HTTP 없이 순수 함수 단위로 테스트·재사용 가능
+- **트랜잭션 경계 = service** — "포인트 차감 + 주문 생성"처럼 한 단위로 성공/실패해야 하는 규칙을 service가 소유. repository의 읽기 함수는 `pool`, 트랜잭션 함수는 `client`(PoolClient)를 주입받아 구분
+- **에러 처리 중앙화** — service가 `throw`한 도메인 에러(`AppError` 계열: 400/401/404/409/502)를 `asyncHandler`가 받아 **중앙 에러 미들웨어** 한 곳에서 상태코드로 매핑. 라우트마다 `try/catch`가 반복되던 것을 제거
+
+```text
+src/
+├─ app.ts              앱 조립 (미들웨어·라우터 마운트, export)
+├─ index.ts            진입점 (cluster + listen)
+├─ routes/             HTTP 계층 (도메인별 라우터)
+├─ services/           비즈니스 로직 + 트랜잭션
+├─ repositories/       SQL 접근
+├─ middleware/         auth · asyncHandler · errorHandler · rateLimiters · 요청 로깅(pino-http)
+├─ errors/             AppError 및 도메인 에러(BadRequest·NotFound·Conflict·Unauthorized·PaymentGateway)
+├─ storage/            StorageService (로컬↔S3 추상화)
+├─ logger.ts           pino 로거 (구조화 로깅)
+└─ db.ts · tossClient.ts · tossWebhook.ts · upload.ts · utils/
+```
+
 ## 기술 스택
 
 - TypeScript
@@ -66,11 +106,11 @@ EC2에 배포된 실제 서버에서 바로 체험할 수 있습니다.
 ```bash
 npm install     # 의존성 설치
 npm run build   # TypeScript → JavaScript (dist/)
-npm start       # 운영 실행 (빌드된 dist/server.js)
+npm start       # 운영 실행 (빌드된 dist/src/index.js — cluster)
 npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 ```
 
-필요한 환경변수(`.env`): `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_NAME_TEST`, `TOSS_SECRET_KEY`, `TOSS_WEBHOOK_SECRET` · (선택) `STORAGE_DRIVER`(기본 `local`)
+필요한 환경변수(`.env`): `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_NAME_TEST`, `TOSS_SECRET_KEY`, `TOSS_WEBHOOK_SECRET` · (선택) `STORAGE_DRIVER`(기본 `local`), `WORKERS`(cluster 워커 수, 기본 4), `LOG_LEVEL`(기본 운영 `info`/개발 `debug`)
 
 실행 후 http://localhost:3000 접속
 
@@ -85,14 +125,18 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 - [x] 접근 통제 (IDOR 방어 — userId + orderId 검증)
 - [x] SQL 인젝션 방어 (파라미터화 쿼리)
 - [x] 목록 페이지네이션 (`GET /orders`)
+- [x] 레이어링 아키텍처 (routes / service / repository 3계층 분리)
+- [x] 커스텀 에러 + 중앙 에러 미들웨어 (도메인 에러 → 상태코드 매핑 일원화)
+- [x] 구조화 로깅 (pino — 요청별 req_id·method·status·userId JSON 로그, 토큰 redact)
 - [x] 의존성 취약점 관리 (npm audit, Dependabot)
 - [x] 배포 (Docker, AWS EC2)
 - [x] 배포 이미지 하드닝 (운영 문서 비노출, 비권한 실행, 이미지 경량화)
 - [x] 부하 테스트 (k6 — /orders ~2,300 RPS, 한계점·병목 분석)
-- [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제·보안·webhook·업로드 시나리오 41건)
+- [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제·보안·webhook·업로드 시나리오 43건)
 - [x] PG 결제 연동 (토스페이먼츠 — 결제 시작·승인, 멱등성 3겹, 변조 2중 방어)
 - [x] webhook 수신 + 서명 검증 (HMAC-SHA256·재전송 방어·상태 동기화)
 - [x] 파일 업로드 보안 (매직바이트 검증·sharp 재인코딩·스토리지 추상화)
+- [x] 스토리지 추상화 + S3 전환 (IAM 역할 기반 키 없는 자격증명, presigned URL)
 
 ## 결제 (토스페이먼츠 PG 연동)
 
@@ -158,7 +202,7 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 
 ## 테스트
 
-Jest + Supertest + ts-jest 기반 테스트 **41건**. 기능뿐 아니라 **공격 시나리오**를 함께 검증한다.
+Jest + Supertest + ts-jest 기반 테스트 **43건**. 기능뿐 아니라 **공격 시나리오**를 함께 검증한다.
 
 ### 커버리지
 
@@ -175,6 +219,21 @@ Jest + Supertest + ts-jest 기반 테스트 **41건**. 기능뿐 아니라 **공
 
 ```bash
 npm test
+```
+
+## 로깅 / 관측성
+
+`console.log` 대신 **pino**로 구조화(JSON) 로깅을 적용. 운영에서 "요청 하나 = 추적 가능한 로그"가 되도록 설계했다.
+
+- **요청별 correlation id** — `pino-http`가 요청마다 `req_id`(UUID)를 발급하고, 완료 시 `method`·`url`·`status`·`responseTime`·`userId`를 자동 기록. nginx가 넘긴 `x-request-id`가 있으면 이어받아 **nginx↔앱 로그를 같은 id로 추적**
+- **에러 로그 상관관계** — 중앙 에러 핸들러가 `req.log`(요청별 child logger)로 기록 → "요청 완료 로그"와 "에러 로그"가 같은 `req_id`로 엮여 원인 추적이 쉬움
+- **민감정보 redact** — 요청 헤더의 `authorization`(Bearer 토큰)·`cookie`를 로그에서 제거 (로그도 유출 경로라 info disclosure 방어)
+- **환경별 출력** — 운영은 JSON stdout(컨테이너 로그 수집용, 12-factor), 개발은 `pino-pretty`로 가독성, 테스트는 silent로 노이즈 차단
+
+운영 요청 로그 예시:
+
+```json
+{"level":30,"time":1797045392926,"pid":44,"req":{"id":"dd95980a-b9ba-4114-a85a-a4d5ddb8f2a6","method":"GET","url":"/orders"},"res":{"statusCode":200},"responseTime":72,"userId":7,"msg":"request completed"}
 ```
 
 ## 성능
@@ -246,10 +305,10 @@ npm test
 
 | 워커 | 기동 명령                                 | 처리량 상한(RPS) | SLO 한계(VU) | 단일 대비 |
 | ---- | ----------------------------------------- | ---------------- | ------------ | --------- |
-| 1    | `WORKERS=1 node server.js`                | ~2,300           | ~1,100       | 1×        |
-| 4    | `WORKERS=4 node server.js`                | ~7,300           | ~3,500       | 3.2×      |
-| 8    | `WORKERS=8 node server.js`                | ~10,400          | ~4,800       | 4.5×      |
-| 10   | `DB_POOL_MAX=9 WORKERS=10 node server.js` | ~11,100          | ~5,500       | 4.8×      |
+| 1    | `WORKERS=1 npm start`                | ~2,300           | ~1,100       | 1×        |
+| 4    | `WORKERS=4 npm start`                | ~7,300           | ~3,500       | 3.2×      |
+| 8    | `WORKERS=8 npm start`                | ~10,400          | ~4,800       | 4.5×      |
+| 10   | `DB_POOL_MAX=9 WORKERS=10 npm start` | ~11,100          | ~5,500       | 4.8×      |
 
 > 각 측정의 부하: `k6 run -e MAX_VUS=<부하> poc/load_orders.js` (상한은 VU를 포화 지점까지 올려 측정). SLO 한계(VU)는 노이즈가 있어 근사치.
 

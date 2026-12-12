@@ -1,10 +1,5 @@
-import express, { Request, Response, NextFunction, RequestHandler } from 'express';
+import express, { Request } from 'express';
 import pool from './db';
-import { DatabaseError } from 'pg';
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import rateLimit from 'express-rate-limit';
-import ms from 'ms';
 import { body, param, query, validationResult } from 'express-validator';
 import swaggerUi from 'swagger-ui-express';
 import swaggerJsdoc from 'swagger-jsdoc';
@@ -17,6 +12,7 @@ import { errorHandler } from './middleware/errorHandler';
 import uploadsRouter from './routes/uploads.routes';
 import productsRouter from './routes/products.routes';
 import pointsRouter from './routes/points.routes';
+import authRouter from './routes/auth.routes';
 
 const app = express();
 
@@ -41,28 +37,6 @@ if (missingEnv.length > 0) {
   console.error(`필수 환경변수가 설정되지 않았습니다: ${missingEnv.join(', ')}`);
   process.exit(1);
 }
-
-// 타이밍 공격 방어용 더미 해시: 없는 이메일 로그인 시에도 compare를 수행해
-// 응답 시간으로 계정 존재 여부가 노출되지 않게 함
-const DUMMY_HASH = bcrypt.hashSync('dummy_password', 12);
-
-const loginLimiter = rateLimit({
-  windowMs: ms('15m'), // 15분
-  max: 5, // IP당 15분에 5회까지
-  message: { error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  // 테스트에선 기본 skip (블록마다 유저 생성 시 제한 누적 방지), 전용 테스트만 opt-in
-  skip: () => process.env.NODE_ENV === 'test' && process.env.RATE_LIMIT_IN_TEST !== 'true',
-});
-
-const signupLimiter = rateLimit({
-  windowMs: ms('1h'), // 1시간
-  max: 10, // 1시간에 10회
-  message: { error: '회원가입 시도가 너무 많습니다. 잠시 후 다시 시도해주세요' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
 
 app.use(
   express.json({
@@ -116,139 +90,9 @@ app.get('/', (req, res) => {
   res.send('환영합니다! Commerce API 입니다');
 });
 
-/**
- * @swagger
- * /signup:
- *   post:
- *    summary: 회원 가입
- *    tags: [인증]
- *    requestBody:
- *      required: true
- *      content:
- *        application/json:
- *          schema:
- *            type: object
- *            required: [email, password]
- *            properties:
- *              email:
- *                type: string
- *                example: test@example.com
- *              password:
- *                type: string
- *                example: test1234
- *    responses:
- *     201:
- *       description: 회원가입 성공
- *     400:
- *       description: 입력값 검증 실패
- *     409:
- *       description: 이미 존재하는 이메일
- */
+// 인증 도메인 (routes/service/repository로 분리)
+app.use(authRouter);
 
-app.post(
-  '/signup',
-  signupLimiter,
-  // 대소문자·공백 정규화로 중복 계정 방지
-  body('email').isEmail().withMessage('올바른 이메일 형식이 아닙니다').normalizeEmail(),
-  body('password').isLength({ min: 8 }).withMessage('비밀번호는 8자 이상이어야 합니다'),
-  asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-    const { email, password } = req.body;
-
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    const result = await pool.query(
-      'INSERT INTO users (email, password) VALUES ($1, $2) RETURNING id, email, created_at',
-      [email, hashedPassword],
-    );
-    res.status(201).json(result.rows[0]);
-  }),
-);
-
-/**
- * @swagger
- * /login:
- *   post:
- *     summary: 로그인
- *     tags: [인증]
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [email, password]
- *             properties:
- *               email:
- *                 type: string
- *                 example: test@example.com
- *               password:
- *                 type: string
- *                 example: test1234
- *     responses:
- *       200:
- *         description: 로그인 성공
- *       400:
- *         description: 입력값 검증 실패
- *       401:
- *         description: 인증 실패
- */
-
-app.post(
-  '/login',
-  loginLimiter,
-  // 저장된 이메일이 정규화돼 있으므로 조회 이메일도 동일하게 정규화
-  body('email').notEmpty().withMessage('email은 필수입니다').normalizeEmail(),
-  body('password').notEmpty().withMessage('password는 필수입니다'),
-  asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
-
-    const { email, password } = req.body;
-
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
-    const user = result.rows[0];
-
-    // 이메일이 없어도 더미 해시로 compare를 돌려 응답 시간을 맞춤 (타이밍 공격 방어)
-    const hashToCompare = user ? user.password : DUMMY_HASH;
-    const isMatch = await bcrypt.compare(password, hashToCompare);
-
-    if (!user || !isMatch) {
-      return res.status(401).json({ error: '이메일 또는 비밀번호가 올바르지 않습니다' });
-    }
-    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, {
-      expiresIn: '1h',
-    });
-
-    res.json({ token });
-  }),
-);
-
-/**
- * @swagger
- * /me:
- *   get:
- *    summary: 내 정보 조회
- *    tags: [인증]
- *    security:
- *      - bearerAuth: []
- *    responses:
- *      200:
- *        description: 사용자 정보 반환
- *      401:
- *        description: 토큰 없음
- *      403:
- *        description: 토큰 검증 실패
- */
-
-app.get('/me', authenticateToken, (req, res) => {
-  res.json({ user: req.user });
-});
 
 // 상품 도메인 (routes/service/repository로 분리)
 app.use(productsRouter);

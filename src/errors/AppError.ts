@@ -16,6 +16,13 @@ export class BadRequestError extends AppError {
   }
 }
 
+// 401 — 인증 실패 (자격 증명 불일치)
+export class UnauthorizedError extends AppError {
+  constructor(message = '인증에 실패했습니다') {
+    super(401, message);
+  }
+}
+
 // 404 — 리소스를 찾을 수 없음
 export class NotFoundError extends AppError {
   constructor(message = '찾을 수 없습니다') {

@@ -1,7 +1,7 @@
 {
   "name": "commerce-api",
   "version": "1.0.0",
-  "description": "주문·결제·포인트를 처리하는 백엔드 API 서버입니다. 보안 진단 경력을 바탕으로 안전한 트랜잭션 처리(이중 결제 방지, 동시성 제어, 서버 사이드 검증)에 중점을 둡니다.",
+  "description": "실제 PG 결제·포인트 트랜잭션을 다루는 커머스 백엔드 API. 보안 진단 경력을 살려 결제 위변조·동시성·접근통제를 서버에서 다층 방어하고, 레이어링 구조로 설계해 Docker로 EC2에 배포했습니다.",
   "main": "dist/src/index.js",
   "jest": {
     "preset": "ts-jest",

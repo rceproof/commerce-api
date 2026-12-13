@@ -11,6 +11,7 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node", "jest"]
   },
+  "ts-node": { "files": true },
   "include": ["src", "__tests__"],
   "exclude": ["node_modules", "dist"]
 }

@@ -14,6 +14,6 @@ if (cluster.isPrimary) {
   });
 } else {
   app.listen(3000, () => {
-    logger.info('서버 실행중 http://localhost:3000');
+    logger.info(`워커 ${process.pid} - 포트 3000 리스닝`);
   });
 }

@@ -213,7 +213,7 @@ describe('같은 주문의 결제가 2개일 때 이중 승인 방어', () => {
     await request(app)
       .post('/points/charge')
       .set('Authorization', `Bearer ${token}`)
-      .send({ amount: 100000 });
+      .send({ amount: 200000 });
   });
 
   beforeEach(() => {
@@ -267,6 +267,39 @@ describe('같은 주문의 결제가 2개일 때 이중 승인 방어', () => {
 
     expect(res.status).toBe(409);
     expect(mockedConfirm).not.toHaveBeenCalled();
+  });
+
+  it('앱을 거치지 않아도 DB가 같은 주문의 두 번째 DONE을 거부한다', async () => {
+    const { orderId, uids } = await createTwoReadyPayments(token);
+    const markDone = (uid: string) =>
+      pool.query("UPDATE payments SET status = 'DONE' WHERE order_uid = $1", [uid]);
+
+    await markDone(uids[0]);
+
+    await expect(markDone(uids[1])).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'payments_one_done_per_order_idx',
+    });
+    expect(await countDone(orderId)).toBe(1);
+  });
+
+  it('이미 쓴 paymentKey 재사용 → 409, 이메일 중복 메시지가 아님', async () => {
+    const first = await createReadyPayment(token);
+    const second = await createReadyPayment(token);
+    mockedConfirm.mockResolvedValue({ ok: true, data: {} });
+    const paymentKey = randomUUID();
+
+    const send = (orderUid: string, amount: number) =>
+      request(app)
+        .post('/payments/confirm')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ paymentKey, orderId: orderUid, amount });
+
+    await send(first.orderUid, first.amount);
+    const res = await send(second.orderUid, second.amount);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('이미 처리된 요청입니다');
   });
 });
 

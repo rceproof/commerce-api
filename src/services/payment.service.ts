@@ -12,15 +12,18 @@ import {
 
 // 결제 시작 — 서버의 orders.total로만 금액 결정, order_uid 발급
 export async function startPayment(userId: number, orderId: number) {
-  const amount = await paymentRepository.findOrderTotal(orderId, userId);
-  if (amount === null) {
+  const order = await paymentRepository.findOrderForPayment(orderId, userId);
+  if (!order) {
     throw new NotFoundError('주문을 찾을 수 없습니다');
+  }
+  if (order.status !== 'active') {
+    throw new ConflictError('취소된 주문은 결제할 수 없습니다');
   }
   if (await paymentRepository.hasDonePayment(orderId)) {
     throw new ConflictError('이미 결제가 완료된 주문입니다');
   }
   const orderUid = randomUUID();
-  return paymentRepository.createReady(orderId, orderUid, amount);
+  return paymentRepository.createReady(orderId, orderUid, order.total);
 }
 
 interface ConfirmInput {
@@ -37,6 +40,12 @@ export async function confirmPayment(userId: number, input: ConfirmInput) {
   try {
     await client.query('BEGIN');
 
+    // 주문 행 먼저 잠금 (같은 주문의 다른 결제·주문 취소와 직렬화)
+    const order = await paymentRepository.lockOrderByPaymentUid(client, orderId, userId);
+    if (!order) {
+      throw new NotFoundError('결제 정보를 찾을 수 없습니다');
+    }
+
     // 결제 행 잠금 (중복 승인 직렬화)
     const payment = await paymentRepository.lockPaymentByUid(client, orderId, userId);
     if (!payment) {
@@ -45,6 +54,14 @@ export async function confirmPayment(userId: number, input: ConfirmInput) {
     // 멱등성: 이미 READY가 아니면 토스 재호출 없이 종료
     if (payment.status !== 'READY') {
       throw new ConflictError('이미 처리된 결제입니다');
+    }
+    // 결제 시작 후 취소된 주문이면 거부
+    if (order.status !== 'active') {
+      throw new ConflictError('취소된 주문은 결제할 수 없습니다');
+    }
+    // 같은 주문의 다른 결제가 이미 완료됐으면 거부 (토스 호출 전에 차단)
+    if (await paymentRepository.hasDonePayment(order.order_id, client)) {
+      throw new ConflictError('이미 결제가 완료된 주문입니다');
     }
     // 금액 대조 (위변조 방어): 클라 금액 ≠ 서버 저장 금액 → 거부 (토스 호출 안 함)
     if (Number(amount) !== payment.amount) {

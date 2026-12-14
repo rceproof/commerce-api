@@ -1,20 +1,26 @@
 import pool from '../db';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 
 // ── 결제 시작 (트랜잭션 불필요) ──
 
-// 본인 주문의 금액 (IDOR 방어). 결제 금액은 서버 orders.total에서만 — 클라 값 불신
-export async function findOrderTotal(orderId: number, userId: number): Promise<number | null> {
-  const result = await pool.query('SELECT total FROM orders WHERE order_id = $1 AND user_id = $2', [
-    orderId,
-    userId,
-  ]);
-  return result.rows[0]?.total ?? null;
+// 본인 주문의 금액·상태 (IDOR 방어). 결제 금액은 서버 orders.total에서만 — 클라 값 불신
+export async function findOrderForPayment(
+  orderId: number,
+  userId: number,
+): Promise<{ total: number; status: string } | null> {
+  const result = await pool.query(
+    'SELECT total, status FROM orders WHERE order_id = $1 AND user_id = $2',
+    [orderId, userId],
+  );
+  return result.rows[0] ?? null;
 }
 
-// 이미 결제완료(DONE)된 주문인지 (중복 결제 차단)
-export async function hasDonePayment(orderId: number): Promise<boolean> {
-  const result = await pool.query(
+// 이미 결제완료(DONE)된 주문인지 (중복 결제 차단). 트랜잭션 안에서는 client를 넘겨 같은 연결로 조회
+export async function hasDonePayment(
+  orderId: number,
+  db: Pool | PoolClient = pool,
+): Promise<boolean> {
+  const result = await db.query(
     "SELECT 1 FROM payments WHERE order_id = $1 AND status = 'DONE'",
     [orderId],
   );
@@ -31,6 +37,23 @@ export async function createReady(orderId: number, orderUid: string, amount: num
 }
 
 // ── 결제 승인 (트랜잭션 내 실행) ──
+
+// 결제가 속한 주문 행 잠금 — 같은 주문의 결제가 여러 개여도 승인을 한 번에 하나씩만 처리
+export async function lockOrderByPaymentUid(
+  client: PoolClient,
+  orderUid: string,
+  userId: number,
+): Promise<{ order_id: number; status: string } | null> {
+  const result = await client.query(
+    `SELECT o.order_id, o.status
+       FROM orders o
+       JOIN payments p ON p.order_id = o.order_id
+      WHERE p.order_uid = $1 AND o.user_id = $2
+      FOR UPDATE OF o`,
+    [orderUid, userId],
+  );
+  return result.rows[0] ?? null;
+}
 
 // 결제 행 조회 + 잠금 (IDOR: 본인 주문 결제만, FOR UPDATE OF p로 confirm 직렬화)
 export async function lockPaymentByUid(

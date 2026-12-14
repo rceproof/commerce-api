@@ -170,6 +170,106 @@ describe('GET /orders (결제완료 여부 paid)', () => {
   });
 });
 
+// 같은 주문에 READY 결제 2개 생성 (탭 두 개에서 결제 시작한 상황)
+async function createTwoReadyPayments(token: string) {
+  const orderRes = await request(app)
+    .post('/orders')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ productId: 2, quantity: 1 }); // 마우스 25000
+  const orderId: number = orderRes.body.order_id;
+
+  const start = () =>
+    request(app).post('/payments').set('Authorization', `Bearer ${token}`).send({ orderId });
+  const first = await start();
+  const second = await start();
+
+  return {
+    orderId,
+    amount: first.body.amount as number,
+    uids: [first.body.order_uid, second.body.order_uid] as string[],
+  };
+}
+
+describe('같은 주문의 결제가 2개일 때 이중 승인 방어', () => {
+  let token: string;
+
+  const confirm = (orderUid: string, amount: number) =>
+    request(app)
+      .post('/payments/confirm')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentKey: randomUUID(), orderId: orderUid, amount });
+
+  const countDone = async (orderId: number) => {
+    const { rows } = await pool.query(
+      "SELECT COUNT(*)::int AS count FROM payments WHERE order_id = $1 AND status = 'DONE'",
+      [orderId],
+    );
+    return rows[0].count as number;
+  };
+
+  beforeAll(async () => {
+    const u = await createTestUser('payment-double@example.com');
+    token = u.token;
+    await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 100000 });
+  });
+
+  beforeEach(() => {
+    mockedConfirm.mockReset();
+  });
+
+  it('차례로 승인 → 두 번째는 409, 토스는 1번만 호출', async () => {
+    const { orderId, amount, uids } = await createTwoReadyPayments(token);
+    mockedConfirm.mockResolvedValue({ ok: true, data: {} });
+
+    const first = await confirm(uids[0], amount);
+    const second = await confirm(uids[1], amount);
+
+    expect([first.status, second.status]).toEqual([200, 409]);
+    expect(mockedConfirm).toHaveBeenCalledTimes(1);
+    expect(await countDone(orderId)).toBe(1);
+  });
+
+  it('동시에 승인 → 하나만 성공, 토스는 1번만 호출', async () => {
+    const { orderId, amount, uids } = await createTwoReadyPayments(token);
+    // 토스 응답을 늦춰 두 요청이 겹치게 만듦
+    mockedConfirm.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { ok: true, data: {} };
+    });
+
+    const results = await Promise.all(uids.map((uid) => confirm(uid, amount)));
+
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(mockedConfirm).toHaveBeenCalledTimes(1);
+    expect(await countDone(orderId)).toBe(1);
+  });
+
+  it('취소된 주문은 결제를 시작할 수 없다 → 409', async () => {
+    const { orderId } = await createTwoReadyPayments(token);
+    await request(app).delete(`/orders/${orderId}`).set('Authorization', `Bearer ${token}`);
+
+    const res = await request(app)
+      .post('/payments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ orderId });
+
+    expect(res.status).toBe(409);
+  });
+
+  it('결제 시작 후 취소된 주문은 승인할 수 없다 → 409, 토스 호출 안 함', async () => {
+    const { orderId, amount, uids } = await createTwoReadyPayments(token);
+    await request(app).delete(`/orders/${orderId}`).set('Authorization', `Bearer ${token}`);
+
+    const res = await confirm(uids[0], amount);
+
+    expect(res.status).toBe(409);
+    expect(mockedConfirm).not.toHaveBeenCalled();
+  });
+});
+
 afterAll(async () => {
   await pool.end();
 });

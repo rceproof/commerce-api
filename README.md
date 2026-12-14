@@ -7,11 +7,11 @@
 
 EC2에 배포된 실제 서버에서 바로 체험할 수 있습니다.
 
-|                       |                                   |
-| --------------------- | --------------------------------- |
-| **API 문서 (Swagger)** | http://3.35.137.143/api-docs      |
-| **결제 데모**          | http://3.35.137.143/checkout.html |
-| **테스트 계정**        | `test@example.com` / `test1234`   |
+|                       |                                                 |
+| --------------------- | ----------------------------------------------- |
+| **API 문서 (Swagger)** | https://commerce-api.rceproof.com/api-docs      |
+| **결제 데모**          | https://commerce-api.rceproof.com/checkout.html |
+| **테스트 계정**        | `test@example.com` / `test1234`                 |
 
 **결제 데모 사용법**
 
@@ -23,49 +23,69 @@ EC2에 배포된 실제 서버에서 바로 체험할 수 있습니다.
 
 ## 아키텍처
 
-### 배포 구성
+### 시스템 구성
 
-모든 구성요소를 Docker Compose로 묶어 EC2 단일 인스턴스에 배포.
+모든 구성요소를 Docker Compose로 묶어 EC2 단일 인스턴스에 배포. TLS는 nginx에서 종료하고, 외부에는 80·443만 공개한다. app은 Node cluster로 워커를 여러 개 띄운다.
 
-```text
-[브라우저 / 리크루터]
-        │  HTTP :80
-        ▼
-┌──────────────────┐
-│      nginx       │  리버스 프록시 (nginx:1.27-alpine)
-└──────────────────┘
-        │  내부 네트워크 :3000
-        ▼
-┌──────────────────┐
-│       app        │  Node.js / Express (cluster 워커 다중)
-└──────────────────┘
-        │  :5432
-        ▼
-┌──────────────────┐
-│    postgres      │  PostgreSQL 16 (pgdata 영구 볼륨)
-└──────────────────┘
-        └─ 전체 Docker Compose 오케스트레이션
+```mermaid
+flowchart TD
+    Client["브라우저"]
+    Toss["<b>토스페이먼츠</b><br/>외부 PG"]
+
+    subgraph EC2["AWS EC2 · Docker Compose"]
+        Certbot["<b>certbot</b><br/>Let's Encrypt 자동 갱신"]
+        Nginx["<b>nginx</b><br/>TLS 종료 · HSTS<br/>80 → 443 리다이렉트"]
+
+        subgraph App["app · Node.js / Express"]
+            Routes["<b>routes</b><br/>HTTP 입출력 · 입력 검증"]
+            Service["<b>services</b><br/>비즈니스 규칙 · 트랜잭션"]
+            Repo["<b>repositories</b><br/>SQL"]
+        end
+
+        DB[("<b>PostgreSQL 16</b>")]
+    end
+
+    S3["<b>AWS S3</b><br/>비공개 버킷"]
+
+    Client -->|"HTTPS :443"| Nginx
+    Certbot -.->|"인증서 공유 볼륨"| Nginx
+    Toss -.->|"webhook"| Nginx
+    Nginx -->|"HTTP :3000 (내부망)"| App
+    Routes --> Service
+    Service --> Repo
+    Repo -->|":5432 (내부망)"| DB
+    Toss <-->|"결제 승인 요청 · 응답"| Service
+    Service -->|"이미지 저장 (IAM 역할)"| S3
+
+    classDef edge fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef app fill:#EEEDFE,stroke:#534AB7,color:#26215C
+    classDef data fill:#E6F1FB,stroke:#185FA5,color:#042C53
+    classDef ext fill:#FAECE7,stroke:#993C1D,color:#4A1B0C
+    classDef group fill:none,stroke:#888780
+    class Nginx,Certbot edge
+    class Routes,Service,Repo app
+    class DB data
+    class Toss,S3 ext
+    class EC2,App group
 ```
+
+### 계층별 방어
+
+한 곳이 뚫려도 다음 계층에서 막히도록 방어를 나눠 배치했다.
+
+| 계층         | 방어                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------- |
+| 네트워크     | 80·443만 공개, SSH는 관리자 IP만 허용, app·DB 포트는 호스트에 노출하지 않음           |
+| nginx        | TLS 1.2/1.3만 허용, HSTS, 보안 응답 헤더                                              |
+| 미들웨어     | JWT 검증, rate limit(로그인·가입·업로드), 요청 본문 크기 제한                         |
+| routes       | 입력 검증(express-validator), 업로드 파일 형식 판별(매직바이트)                       |
+| services     | 결제 금액 재대조, 결제 상태 확인(중복 승인 차단), webhook 서명 검증                   |
+| repositories | 파라미터화 쿼리, `user_id` 소유권 조건(IDOR 방어), `FOR UPDATE` 행 잠금               |
+| 컨테이너     | 비권한 유저(`USER node`) 실행, 운영 의존성만 포함                                     |
 
 ### 애플리케이션 구조 (레이어링)
 
-도메인별로 **routes → service → repository** 3계층으로 분리. 책임이 한 방향으로만 의존한다.
-
-```text
-요청
-  │
-  ▼
-routes/        HTTP 입출력 + 입력 검증 (express-validator)
-  │            └ 비즈니스 규칙·상태코드는 모름
-  ▼
-services/      비즈니스 규칙 + 트랜잭션(BEGIN/COMMIT/ROLLBACK) 소유
-  │            └ 실패는 도메인 에러(AppError)를 throw
-  ▼
-repositories/  SQL만 (읽기=pool, 트랜잭션=client 주입)
-  │
-  ▼
-PostgreSQL
-```
+도메인별로 **routes → services → repositories** 3계층으로 분리. 책임이 한 방향으로만 의존한다.
 
 - **의존 방향 단방향** — repository는 `req`/`res`를 모르고, service는 `express`를 모름 → service를 HTTP 없이 순수 함수 단위로 테스트·재사용 가능
 - **트랜잭션 경계 = service** — "포인트 차감 + 주문 생성"처럼 한 단위로 성공/실패해야 하는 규칙을 service가 소유. repository의 읽기 함수는 `pool`, 트랜잭션 함수는 `client`(PoolClient)를 주입받아 구분
@@ -130,6 +150,7 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 - [x] 구조화 로깅 (pino — 요청별 req_id·method·status·userId JSON 로그, 토큰 redact)
 - [x] 의존성 취약점 관리 (npm audit, Dependabot)
 - [x] 배포 (Docker, AWS EC2)
+- [x] HTTPS/TLS (도메인 연결, Let's Encrypt 인증서, nginx TLS 종료, 80→443 리다이렉트, HSTS, 인증서 자동갱신)
 - [x] 배포 이미지 하드닝 (운영 문서 비노출, 비권한 실행, 이미지 경량화)
 - [x] 부하 테스트 (k6 — /orders ~2,300 RPS, 한계점·병목 분석)
 - [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제·보안·webhook·업로드 시나리오 43건)

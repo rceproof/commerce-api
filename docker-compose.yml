@@ -1,8 +1,16 @@
+# 컨테이너 로그 회전 - 기본(json-file)은 무한히 쌓여 디스크를 채움 → 10MB × 3개까지만 보관
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
 services:
   # PostgreSQL 컨테이너
   db:
     image: postgres:16
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -19,6 +27,7 @@ services:
   app:
     build: .
     restart: unless-stopped
+    logging: *default-logging
     environment:
       DB_HOST: db
       DB_PORT: 5432
@@ -33,12 +42,18 @@ services:
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       S3_BUCKET: ${S3_BUCKET:-}
       AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      # 선택 설정 - 여기 적어야 .env 값이 컨테이너에 전달됨 (없으면 기본값)
+      WORKERS: ${WORKERS:-4}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ENABLE_DOCS: ${ENABLE_DOCS:-true}
     depends_on:
       db:
         condition: service_healthy
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - '80:80'
       - '443:443'
@@ -55,6 +70,7 @@ services:
   certbot:
     image: certbot/certbot
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - certbot-etc:/etc/letsencrypt        # 발급한 인증서를 여기에 기록
       - certbot-www:/var/www/certbot         # 챌린지 파일을 여기에 기록 (nginx와 공유)

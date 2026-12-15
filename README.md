@@ -76,12 +76,13 @@ flowchart TD
 | 계층         | 방어                                                                                  |
 | ------------ | ------------------------------------------------------------------------------------- |
 | 네트워크     | 80·443만 공개, SSH는 관리자 IP만 허용, app·DB 포트는 호스트에 노출하지 않음           |
-| nginx        | TLS 1.2/1.3만 허용, HSTS, 보안 응답 헤더                                              |
-| 미들웨어     | JWT 검증, rate limit(로그인·가입·업로드), 요청 본문 크기 제한                         |
-| routes       | 입력 검증(express-validator), 업로드 파일 형식 판별(매직바이트)                       |
-| services     | 결제 금액 재대조, 결제 상태 확인(중복 승인 차단), webhook 서명 검증                   |
+| nginx        | TLS 1.2/1.3만 허용, HSTS, 보안 응답 헤더, 요청 본문 상한, 요청 ID 발급                |
+| 미들웨어     | JWT 검증, rate limit(로그인·가입·업로드, 워커 간 공유), 요청 본문 크기 제한           |
+| routes       | 입력 검증(express-validator — 정수 범위·배열 거부), 업로드 파일 형식 판별(매직바이트) |
+| services     | 결제 금액 재대조, 주문 행 잠금으로 같은 주문의 승인 직렬화, webhook 서명 검증         |
 | repositories | 파라미터화 쿼리, `user_id` 소유권 조건(IDOR 방어), `FOR UPDATE` 행 잠금               |
-| 컨테이너     | 비권한 유저(`USER node`) 실행, 운영 의존성만 포함                                     |
+| DB           | UNIQUE 제약, 부분 유니크 인덱스(주문당 완료 결제 1개) — 앱 검사가 뚫려도 마지막 방어선 |
+| 컨테이너     | 비권한 유저(`USER node`) 실행, 운영 의존성만 포함, 로그 회전                          |
 
 ### 애플리케이션 구조 (레이어링)
 
@@ -130,14 +131,14 @@ npm start       # 운영 실행 (빌드된 dist/src/index.js — cluster)
 npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 ```
 
-필요한 환경변수(`.env`): `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_NAME_TEST`, `TOSS_SECRET_KEY`, `TOSS_WEBHOOK_SECRET` · (선택) `STORAGE_DRIVER`(기본 `local`), `WORKERS`(cluster 워커 수, 기본 4), `LOG_LEVEL`(기본 운영 `info`/개발 `debug`)
+필요한 환경변수(`.env`): `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_NAME_TEST`, `TOSS_SECRET_KEY`, `TOSS_WEBHOOK_SECRET` · (선택) `STORAGE_DRIVER`(기본 `local`), `WORKERS`(cluster 워커 수, 기본 4), `DB_POOL_MAX`(워커당 DB 연결 수, 기본 10), `LOG_LEVEL`(기본 운영 `info`/개발 `debug`), `ENABLE_DOCS`(`false`면 API 문서 끔)
 
 실행 후 http://localhost:3000 접속
 
 ## 구현 현황
 
 - [x] Express 기반 REST API
-- [x] 주문 CRUD (생성 / 조회 / 수정 / 삭제)
+- [x] 주문 생성 / 조회 / 취소(포인트 환불)
 - [x] PostgreSQL 연동
 - [x] 인증 / 인가 (JWT)
 - [x] 결제 / 포인트 트랜잭션
@@ -151,9 +152,9 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 - [x] 의존성 취약점 관리 (npm audit, Dependabot)
 - [x] 배포 (Docker, AWS EC2)
 - [x] HTTPS/TLS (도메인 연결, Let's Encrypt 인증서, nginx TLS 종료, 80→443 리다이렉트, HSTS, 인증서 자동갱신)
-- [x] 배포 이미지 하드닝 (운영 문서 비노출, 비권한 실행, 이미지 경량화)
+- [x] 배포 이미지 하드닝 (API 문서 노출 토글, 비권한 실행, 이미지 경량화)
 - [x] 부하 테스트 (k6 — /orders ~2,300 RPS, 한계점·병목 분석)
-- [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제·보안·webhook·업로드 시나리오 43건)
+- [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제 동시성·입력 검증·webhook·업로드 시나리오 54건)
 - [x] PG 결제 연동 (토스페이먼츠 — 결제 시작·승인, 멱등성 3겹, 변조 2중 방어)
 - [x] webhook 수신 + 서명 검증 (HMAC-SHA256·재전송 방어·상태 동기화)
 - [x] 파일 업로드 보안 (매직바이트 검증·sharp 재인코딩·스토리지 추상화)
@@ -173,9 +174,12 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 | ----------------- | ------------------------------------------------------------------------------------------------------------ |
 | 금액 변조         | 결제 금액을 클라이언트가 아닌 **DB(`orders.total`)**에서 조회, 승인 시 DB값과 재대조 + 토스엔 DB값 전송(2중) |
 | 중복 결제(멱등성) | **행 잠금(`FOR UPDATE`) + 상태 체크(`READY`만) + `payment_key UNIQUE`** 3겹                                  |
+| 이중 승인         | 탭 2개로 같은 주문에 결제 2건을 만들어도 **주문 행을 먼저 잠그고(`FOR UPDATE OF o`) 완료 결제가 있으면 토스 호출 전 `409`** |
+| DB 최종 방어      | **부분 유니크 인덱스**(`order_id` + `status = 'DONE'`) — 코드가 바뀌어도 한 주문에 완료 결제 2건은 저장 불가 |
+| 취소된 주문       | 결제 시작·승인 모두 주문 상태를 확인해 **취소된 주문은 `409`**                                               |
 | 권한(IDOR)        | `payments`를 `orders`와 조인해 **토큰의 `user_id` 소유 주문만** 승인                                         |
 | 승인 위조         | 최종 승인은 **백엔드가 Secret Key로 server-to-server** — 클라이언트는 승인 불가                              |
-| 동시 요청         | `FOR UPDATE OF p`로 동시 confirm을 행 단위로 직렬화                                                          |
+| 동시 요청         | 주문 행 → 결제 행 순서로 잠가 같은 주문의 confirm을 하나씩 처리                                              |
 
 ### 검증
 
@@ -183,7 +187,11 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 - 멱등성 실증: 승인 후 동일 요청 재전송 → `409`(이미 처리된 결제)
 - 변조 방어: 클라이언트 금액 ≠ DB 금액 → `400`
 - 트랜잭션: `BEGIN → 조회·잠금·검증·승인·기록 → COMMIT/ROLLBACK`으로 원자적 처리
-- 자동 테스트: 성공·변조·중복·404·토스 거부 5건 (tossClient 목킹)
+- 자동 테스트: 결제 승인 11건 (tossClient 목킹)
+  - 성공·변조·중복·404·토스 거부
+  - 같은 주문 결제 2건을 차례로·동시에 승인 → 1건만 성공, 토스 호출 1번
+  - 취소된 주문의 결제 시작·승인 거부, DB 인덱스의 두 번째 완료 결제 거부, `paymentKey` 재사용 `409`
+- 이중 승인 재현: 수정 전 코드에서 같은 주문 결제 2건이 모두 `200`(이중 승인)으로 실패하는 테스트를 먼저 만들고, 수정 후 통과 확인
 
 ### webhook 수신 (결제 상태 안전망)
 
@@ -214,8 +222,8 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 | 확장자·content-type 위조    | **매직바이트**(파일 시그니처)로 실제 형식 판별 — jpg/png/webp만 허용, SVG 등 차단             |
 | 숨긴 payload(polyglot)      | **sharp 재인코딩** — 원본을 버리고 webp로 다시 생성, 이미지 외 데이터 제거                     |
 | 압축 폭탄(decompression bomb) | `limitInputPixels`(~24MP)로 픽셀 수 상한 — 작은 용량이 메모리를 폭발시키는 것 방어            |
-| 용량 남용                   | multer `fileSize` 2MB 제한 → 초과 시 `413`                                                    |
-| 업로드 반복 남용            | `express-rate-limit` 1시간 20회 → 초과 시 `429`                                               |
+| 용량 남용                   | multer `fileSize` 2MB 제한 → 초과 시 `413` (nginx 상한은 3MB로 두어 판단은 앱이 함)            |
+| 업로드 반복 남용            | `express-rate-limit` 1시간 20회 → 초과 시 `429` (cluster 워커 간 횟수 공유)                    |
 | 경로 조작·덮어쓰기          | 저장 파일명을 `randomUUID`로 생성 — 원본 파일명 미사용                                         |
 | 저장소 교체                 | `StorageService` 인터페이스로 추상화 — `STORAGE_DRIVER`로 로컬↔S3 전환 (어댑터 패턴)           |
 
@@ -223,14 +231,15 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 
 ## 테스트
 
-Jest + Supertest + ts-jest 기반 테스트 **43건**. 기능뿐 아니라 **공격 시나리오**를 함께 검증한다.
+Jest + Supertest + ts-jest 기반 테스트 **54건**. 기능뿐 아니라 **공격 시나리오**를 함께 검증한다.
 
 ### 커버리지
 
 - 인증/인가: JWT 서명 검증, 토큰 변조(`userId` 변조·`alg:none`) 403 차단
 - 접근 통제: IDOR — 타인 주문 조회 404
 - 트랜잭션: 주문 취소 후 재취소 404(이중 환불 방어), 포인트 보유 한도(누적 잔액 200만) 409
-- 입력 방어: 페이지네이션 `limit` 상한 400, 요청 본문 10kb 초과 413
+- 결제 동시성: 같은 주문 결제 2건 동시 승인 시 1건만 성공, DB 인덱스의 중복 완료 결제 거부
+- 입력 방어: 페이지네이션 `limit` 상한 400, 요청 본문 10kb 초과 413, INTEGER 범위 초과·배열 입력 400, 검증 실패 응답에 입력값(비밀번호) 미포함
 - 비정상 트래픽: 로그인 rate limiter 초과 429
 
 ### 전략
@@ -246,10 +255,11 @@ npm test
 
 `console.log` 대신 **pino**로 구조화(JSON) 로깅을 적용. 운영에서 "요청 하나 = 추적 가능한 로그"가 되도록 설계했다.
 
-- **요청별 correlation id** — `pino-http`가 요청마다 `req_id`(UUID)를 발급하고, 완료 시 `method`·`url`·`status`·`responseTime`·`userId`를 자동 기록. nginx가 넘긴 `x-request-id`가 있으면 이어받아 **nginx↔앱 로그를 같은 id로 추적**
+- **요청별 correlation id** — nginx가 요청마다 `$request_id`를 발급해 `X-Request-ID`로 앱에 넘기고(클라이언트가 보낸 값은 덮어씀), `pino-http`가 이를 `req.id`로 이어받아 `method`·`url`·`status`·`responseTime`·`userId`와 함께 기록. 같은 값이 **nginx 접근 로그(`rid=`)·앱 로그·응답 헤더**에 모두 남아, 사용자가 알려준 ID 하나로 nginx↔앱 로그를 묶어 추적 (nginx 없이 실행하면 앱이 UUID 발급)
 - **에러 로그 상관관계** — 중앙 에러 핸들러가 `req.log`(요청별 child logger)로 기록 → "요청 완료 로그"와 "에러 로그"가 같은 `req_id`로 엮여 원인 추적이 쉬움
 - **민감정보 redact** — 요청 헤더의 `authorization`(Bearer 토큰)·`cookie`를 로그에서 제거 (로그도 유출 경로라 info disclosure 방어)
 - **환경별 출력** — 운영은 JSON stdout(컨테이너 로그 수집용, 12-factor), 개발은 `pino-pretty`로 가독성, 테스트는 silent로 노이즈 차단
+- **로그 회전** — 모든 컨테이너 로그를 10MB × 3개까지만 보관 (기본 설정은 무한히 쌓여 디스크를 채움)
 
 운영 요청 로그 예시:
 
@@ -360,6 +370,22 @@ npm test
   - **cross-spawn** (Critical, GHSA-ghv9-86vm-4v8m 외): Windows에서 배치파일 실행 시 command/argument injection. 빌드·개발 도구의 전이 의존성이고 런타임(Linux)에선 미사용이나, `npm audit fix`(semver 호환)로 선제 패치.
   - **minimatch** (Low, GHSA-3924-r96c-gp9w): shared matcher cache의 proto key 우회. `overrides`를 11.0.9 → **11.0.10**(패치판)으로 상향.
   - 결과: `npm audit` **0건**, 테스트 35건 통과.
+
+### 자체 점검으로 찾은 결함 수정 (2026-12-15)
+
+배포된 코드를 다시 읽고 테스트 DB에서 직접 재현해 찾은 결함. 모두 **수정 전 실패하는 테스트를 먼저 만들고** 고쳤다.
+
+| 결함                         | 원인                                                                       | 조치                                                              |
+| ---------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 같은 주문 이중 승인          | 탭 2개로 결제 2건을 만들면 결제 행이 달라 행 잠금이 서로를 막지 못함        | 공유 자원인 주문 행을 먼저 잠금 + 부분 유니크 인덱스              |
+| 로그인 5회 제한이 20회로 동작 | rate limit 기본 저장소가 워커마다 따로 집계 (5회 × 워커 4개)               | `cluster-memory-store`로 Primary 한 곳에서 집계                   |
+| 배열 이메일로 가입 성공      | express-validator가 배열을 요소별로 검사해 `["a@b.com"]`도 통과            | 배열부터 거부, 문자열 타입 확인 후 형식 검사                      |
+| 검증 실패 시 비밀번호 반환   | 검증 오류 응답에 입력값(`value`)이 그대로 포함                              | 응답을 필드명·메시지만으로 제한                                   |
+| 범위 초과 입력이 500         | INTEGER 상한(약 21억)을 넘는 값이 DB까지 도달                              | 입력 단계에서 상한 검사 → 400                                     |
+| 결제 중복에 "이미 가입된 이메일" | 모든 UNIQUE 위반(23505)을 이메일 중복으로 응답                          | 제약 이름으로 구분해 응답                                         |
+| 1~2MB 이미지 업로드 실패     | nginx 기본 본문 상한 1MB < 앱 상한 2MB                                     | nginx 상한 3MB, 크기 판단은 앱이 담당                             |
+
+- **확인:** 이중 승인은 수정 전 `200, 200` → 수정 후 `200, 409`. 로그인 제한은 워커 4개로 띄워 22회 연속·20회 동시 요청 모두 정확히 5회만 통과.
 
 ### 배포 이미지 하드닝
 

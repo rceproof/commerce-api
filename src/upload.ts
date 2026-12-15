@@ -2,6 +2,7 @@
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import sharp from 'sharp';
+import { sharedStore } from './middleware/rateLimiters';
 
 const MAX_SIZE = 2 * 1024 * 1024; // 2MB
 
@@ -15,6 +16,7 @@ export const uploadImage = multer({
 export const uploadLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1hour
   max: 20,
+  store: sharedStore('upload'),
   message: { error: '업로드 요청이 너무 많습니다' },
   skip: () => process.env.NODE_ENV === 'test',
 });

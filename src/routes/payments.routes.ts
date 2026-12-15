@@ -1,8 +1,9 @@
 import { Router, Request } from 'express';
-import { body, validationResult } from 'express-validator';
+import { body } from 'express-validator';
 import { authenticateToken } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import * as paymentService from '../services/payment.service';
+import { PG_INT_MAX, intField, checkInput } from '../utils/validators';
 
 const router = Router();
 
@@ -38,9 +39,9 @@ const router = Router();
 router.post(
   '/payments',
   authenticateToken,
-  body('orderId').isInt({ min: 1 }).withMessage('orderId는 1 이상의 정수여야 합니다'),
+  intField('orderId', PG_INT_MAX, 'orderId는 1 이상의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
@@ -88,11 +89,18 @@ router.post(
 router.post(
   '/payments/confirm',
   authenticateToken,
-  body('paymentKey').isString().notEmpty().withMessage('paymentKey는 필수입니다'),
-  body('orderId').isString().notEmpty().withMessage('orderId는 필수입니다'), // 토스 orderId = payments.order_uid
-  body('amount').isInt({ min: 1 }).withMessage('amount는 1 이상의 정수여야 합니다'),
+  // 길이 상한 = DB 컬럼 크기 (payment_key VARCHAR(200), order_uid VARCHAR(64))
+  body('paymentKey')
+    .isString()
+    .isLength({ min: 1, max: 200 })
+    .withMessage('paymentKey는 1~200자 문자열이어야 합니다'),
+  body('orderId') // 토스 orderId = payments.order_uid
+    .isString()
+    .isLength({ min: 1, max: 64 })
+    .withMessage('orderId는 1~64자 문자열이어야 합니다'),
+  intField('amount', PG_INT_MAX, 'amount는 1 이상의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }

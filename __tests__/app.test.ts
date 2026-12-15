@@ -341,6 +341,69 @@ describe('POST /points/charge (누적 보유 한도)', () => {
   });
 });
 
+describe('입력 검증 (DB 오류 500 대신 400)', () => {
+  let token: string;
+
+  beforeAll(async () => {
+    const u = await createTestUser('validation@example.com');
+    token = u.token;
+  });
+
+  it('INTEGER 범위를 넘는 id → 400', async () => {
+    const product = await request(app).get('/products/99999999999');
+    const order = await request(app)
+      .get('/orders/99999999999')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(product.status).toBe(400);
+    expect(order.status).toBe(400);
+  });
+
+  it('INTEGER 범위를 넘는 포인트 사용 금액 → 400', async () => {
+    const res = await request(app)
+      .post('/points/use')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 99999999999 });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('정수 자리에 배열 → 400', async () => {
+    const charge = await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: [100] });
+    const order = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ productId: [2], quantity: 1 });
+
+    expect(charge.status).toBe(400);
+    expect(order.status).toBe(400);
+  });
+
+  it('문자열 자리에 배열 → 400', async () => {
+    const signup = await request(app)
+      .post('/signup')
+      .send({ email: ['array@example.com'], password: 'password123#' });
+    const login = await request(app)
+      .post('/login')
+      .send({ email: 'validation@example.com', password: ['password123#'] });
+
+    expect(signup.status).toBe(400);
+    expect(login.status).toBe(400);
+  });
+
+  it('검증 실패 응답에 입력한 비밀번호를 되돌려주지 않는다', async () => {
+    const res = await request(app)
+      .post('/signup')
+      .send({ email: 'not-an-email', password: 'short' });
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).not.toContain('short');
+  });
+});
+
 describe('POST /login (rate limiter)', () => {
   const user = { email: 'ratelimit@example.com', password: 'password123#' };
 

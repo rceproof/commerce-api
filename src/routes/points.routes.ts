@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { body, validationResult } from 'express-validator';
 import { authenticateToken } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import * as pointService from '../services/point.service';
+import { PG_INT_MAX, intField, checkInput } from '../utils/validators';
 
 const router = Router();
 
@@ -39,11 +39,9 @@ router.post(
   '/points/charge',
   authenticateToken,
   // 1 이상 200만 이하 정수 (1회 과도 입력·오버플로우 방어, 보유 한도 누적 검사는 SQL에서)
-  body('amount')
-    .isInt({ min: 1, max: 2000000 })
-    .withMessage('amount는 1 이상 200만 이하의 정수여야 합니다'),
+  intField('amount', 2000000, 'amount는 1 이상 200만 이하의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
@@ -85,9 +83,9 @@ router.post(
 router.post(
   '/points/use',
   authenticateToken,
-  body('amount').isInt({ min: 1 }).withMessage('amount는 1 이상의 정수여야 합니다'),
+  intField('amount', PG_INT_MAX, 'amount는 1 이상의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }

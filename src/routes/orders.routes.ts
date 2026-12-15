@@ -1,8 +1,9 @@
 import { Router } from 'express';
-import { body, param, query, validationResult } from 'express-validator';
+import { param, query } from 'express-validator';
 import { authenticateToken } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import * as orderService from '../services/order.service';
+import { PG_INT_MAX, intField, checkInput } from '../utils/validators';
 
 const router = Router();
 
@@ -46,7 +47,7 @@ router.get(
     .withMessage('limit은 1~100 사이의 정수여야 합니다')
     .toInt(),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
@@ -85,9 +86,9 @@ router.get(
 router.get(
   '/orders/:id',
   authenticateToken,
-  param('id').isInt({ min: 1 }).withMessage('id는 1 이상의 정수여야 합니다'),
+  param('id').isInt({ min: 1, max: PG_INT_MAX }).withMessage('id는 1 이상의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
@@ -133,12 +134,10 @@ router.get(
 router.post(
   '/orders',
   authenticateToken,
-  body('productId').isInt({ min: 1 }).withMessage('productId는 1 이상의 정수여야 합니다'),
-  body('quantity')
-    .isInt({ min: 1, max: 1000 })
-    .withMessage('quantity는 1~1000 사이의 정수여야 합니다'),
+  intField('productId', PG_INT_MAX, 'productId는 1 이상의 정수여야 합니다'),
+  intField('quantity', 1000, 'quantity는 1~1000 사이의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
@@ -176,9 +175,9 @@ router.post(
 router.delete(
   '/orders/:id',
   authenticateToken,
-  param('id').isInt({ min: 1 }).withMessage('id는 1 이상의 정수여야 합니다'),
+  param('id').isInt({ min: 1, max: PG_INT_MAX }).withMessage('id는 1 이상의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }

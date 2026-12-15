@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import { param, validationResult } from 'express-validator';
+import { param } from 'express-validator';
 import { asyncHandler } from '../middleware/asyncHandler';
 import * as productService from '../services/product.service';
+import { PG_INT_MAX, checkInput } from '../utils/validators';
 
 const router = Router();
 
@@ -46,9 +47,9 @@ router.get(
  */
 router.get(
   '/products/:id',
-  param('id').isInt({ min: 1 }).withMessage('id는 1 이상의 정수여야 합니다'),
+  param('id').isInt({ min: 1, max: PG_INT_MAX }).withMessage('id는 1 이상의 정수여야 합니다'),
   asyncHandler(async (req, res) => {
-    const errors = validationResult(req);
+    const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }

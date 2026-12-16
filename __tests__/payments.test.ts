@@ -523,6 +523,154 @@ describe('POST /webhooks/toss (알림은 신호로만 쓰고, 상태는 토스 �
   });
 });
 
+describe('DELETE /orders/:id (카드로 결제한 주문 취소 → 카드 환불)', () => {
+  let token: string;
+  let userId: number;
+  const mockedCancel = jest.mocked(tossClient.cancelPayment);
+  const mockedGetPayment = jest.mocked(tossClient.getPayment);
+
+  // 주문 생성 → 카드 결제까지 완료된 주문
+  async function createPaidOrder() {
+    const { orderUid, amount } = await createReadyPayment(token);
+    const paymentKey = randomUUID();
+    mockedConfirm.mockResolvedValueOnce({ ok: true, data: {} });
+    await request(app)
+      .post('/payments/confirm')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentKey, orderId: orderUid, amount });
+    const { rows } = await pool.query('SELECT order_id FROM payments WHERE order_uid = $1', [
+      orderUid,
+    ]);
+    return { orderId: rows[0].order_id as number, orderUid, amount, paymentKey };
+  }
+
+  const cancelOrder = (orderId: number) =>
+    request(app).delete(`/orders/${orderId}`).set('Authorization', `Bearer ${token}`);
+
+  const getPoints = async () => {
+    const { rows } = await pool.query('SELECT points FROM users WHERE id = $1', [userId]);
+    return rows[0].points as number;
+  };
+
+  const statusOf = async (orderId: number) => {
+    const { rows } = await pool.query(
+      `SELECT o.status AS "order", p.status AS payment
+         FROM orders o JOIN payments p ON p.order_id = o.order_id
+        WHERE o.order_id = $1`,
+      [orderId],
+    );
+    return rows[0];
+  };
+
+  beforeAll(async () => {
+    const u = await createTestUser('payment-refund@example.com');
+    token = u.token;
+    userId = u.userId;
+    await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 300000 });
+  });
+
+  beforeEach(() => {
+    mockedConfirm.mockReset();
+    mockedCancel.mockReset();
+    mockedGetPayment.mockReset();
+  });
+
+  it('토스에 취소를 요청하고 결제·주문 취소, 포인트 환불', async () => {
+    const { orderId, amount, paymentKey } = await createPaidOrder();
+    const before = await getPoints();
+    mockedCancel.mockResolvedValue({ ok: true });
+
+    const res = await cancelOrder(orderId);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ refunded: amount, cardRefunded: amount });
+    expect(mockedCancel).toHaveBeenCalledTimes(1);
+    expect(mockedCancel.mock.calls[0][0]).toBe(paymentKey);
+    expect(await statusOf(orderId)).toEqual({ order: 'cancelled', payment: 'CANCELED' });
+    expect(await getPoints()).toBe(before + amount);
+  });
+
+  it('카드 결제를 안 한 주문은 토스를 호출하지 않음', async () => {
+    const order = await request(app)
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ productId: 2, quantity: 1 });
+
+    const res = await cancelOrder(order.body.order_id);
+
+    expect(res.status).toBe(200);
+    expect(res.body.cardRefunded).toBe(0);
+    expect(mockedCancel).not.toHaveBeenCalled();
+  });
+
+  it('토스가 취소를 거절 → 502, 주문·결제·포인트 그대로', async () => {
+    const { orderId, orderUid, amount } = await createPaidOrder();
+    const before = await getPoints();
+    mockedCancel.mockResolvedValue({
+      ok: false,
+      message: '취소 할 수 없는 결제 입니다.',
+      reason: 'NOT_CANCELABLE_PAYMENT',
+    });
+    mockedGetPayment.mockResolvedValue({
+      ok: true,
+      payment: { orderId: orderUid, status: 'DONE', totalAmount: amount },
+    });
+
+    const res = await cancelOrder(orderId);
+
+    expect(res.status).toBe(502);
+    expect(await statusOf(orderId)).toEqual({ order: 'active', payment: 'DONE' });
+    expect(await getPoints()).toBe(before);
+  });
+
+  it('취소 응답을 못 받았지만 조회해보니 취소됨 → 주문도 취소', async () => {
+    const { orderId, orderUid, amount } = await createPaidOrder();
+    mockedCancel.mockResolvedValue({ ok: false, reason: 'TimeoutError' });
+    mockedGetPayment.mockResolvedValue({
+      ok: true,
+      payment: { orderId: orderUid, status: 'CANCELED', totalAmount: amount },
+    });
+
+    const res = await cancelOrder(orderId);
+
+    expect(res.status).toBe(200);
+    expect(await statusOf(orderId)).toEqual({ order: 'cancelled', payment: 'CANCELED' });
+  });
+
+  it('취소도 조회도 실패 → 503, 그대로 유지 → 재시도하면 포인트는 한 번만 환불', async () => {
+    const { orderId, amount } = await createPaidOrder();
+    const before = await getPoints();
+    mockedCancel.mockResolvedValueOnce({ ok: false, reason: 'TimeoutError' });
+    mockedGetPayment.mockResolvedValue({ ok: false, message: 'TimeoutError' });
+
+    expect((await cancelOrder(orderId)).status).toBe(503);
+    expect(await statusOf(orderId)).toEqual({ order: 'active', payment: 'DONE' });
+    expect(await getPoints()).toBe(before);
+
+    mockedCancel.mockResolvedValueOnce({ ok: true });
+    expect((await cancelOrder(orderId)).status).toBe(200);
+    expect(await getPoints()).toBe(before + amount);
+  });
+
+  it('동시에 두 번 취소 → 하나만 성공, 토스 호출·포인트 환불 1번', async () => {
+    const { orderId, amount } = await createPaidOrder();
+    const before = await getPoints();
+    mockedCancel.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100)); // 토스 응답 지연
+      return { ok: true };
+    });
+
+    const results = await Promise.all([cancelOrder(orderId), cancelOrder(orderId)]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([200, 404]);
+    expect(mockedCancel).toHaveBeenCalledTimes(1);
+    expect(await getPoints()).toBe(before + amount);
+  });
+});
+
 describe('tossClient (fetch 대역으로 실제 모듈 검증)', () => {
   const real = jest.requireActual<typeof tossClient>('../src/tossClient');
   const params = { paymentKey: 'pk_test', orderId: 'order-uid-1', amount: 25000 };
@@ -571,6 +719,25 @@ describe('tossClient (fetch 대역으로 실제 모듈 검증)', () => {
     expect(await real.confirmPayment(params)).toMatchObject({ ok: false, unknown: true });
     expect(await real.confirmPayment(params)).toMatchObject({ ok: false, unknown: true });
     expect(await real.confirmPayment(params)).toEqual({ ok: false, message: '카드사 거절' });
+  });
+
+  it('취소는 금액 없이 보내 전액 취소, 실패하면 사유와 코드를 돌려줌', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse(200, { status: 'CANCELED' }))
+      .mockResolvedValueOnce(
+        jsonResponse(400, { code: 'ALREADY_CANCELED_PAYMENT', message: '이미 취소된 결제 입니다.' }),
+      );
+
+    expect(await real.cancelPayment('pk_test', '고객 주문 취소')).toEqual({ ok: true });
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://api.tosspayments.com/v1/payments/pk_test/cancel');
+    expect(JSON.parse(init!.body as string)).toEqual({ cancelReason: '고객 주문 취소' });
+
+    expect(await real.cancelPayment('pk_test', '고객 주문 취소')).toEqual({
+      ok: false,
+      message: '이미 취소된 결제 입니다.',
+      reason: 'ALREADY_CANCELED_PAYMENT',
+    });
   });
 });
 

@@ -37,16 +37,19 @@ export class ConflictError extends AppError {
   }
 }
 
-// 503 — 토스 승인 결과를 확인하지 못함 (결제는 READY 유지 → 같은 요청으로 재시도 가능)
+// 503 — 토스 승인·취소 결과를 확인하지 못함 (상태를 그대로 둠 → 같은 요청으로 재시도 가능)
 export class PaymentPendingError extends AppError {
-  constructor() {
-    super(503, '결제 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요');
+  constructor(message = '결제 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요') {
+    super(503, message);
   }
 }
 
-// 502 — 외부 결제 게이트웨이(토스) 승인 거부. detail에 원인 메시지
+// 502 — 외부 결제 게이트웨이(토스)가 승인·취소를 거부. detail에 원인 메시지
 export class PaymentGatewayError extends AppError {
-  constructor(public readonly detail?: string) {
-    super(502, '결제 승인 실패');
+  constructor(
+    public readonly detail?: string,
+    message = '결제 승인 실패',
+  ) {
+    super(502, message);
   }
 }

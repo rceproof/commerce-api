@@ -164,13 +164,19 @@ router.post(
  *        description: 주문 ID
  *    responses:
  *      200:
- *        description: 취소 성공 (환불 금액 반환)
+ *        description: 취소 성공 (refunded = 돌려준 포인트, cardRefunded = 환불한 카드 금액)
  *      401:
  *        description: 토큰 없음
  *      403:
  *        description: 토큰 검증 실패
  *      404:
  *        description: 주문 없음 (이미 취소됨/타인 주문 포함 - 이중환불 방어)
+ *      409:
+ *        description: 자동으로 환불할 수 없는 결제
+ *      502:
+ *        description: 토스가 카드 환불 거부 (주문은 취소되지 않음)
+ *      503:
+ *        description: 카드 환불 결과를 확인하지 못함 (같은 요청으로 재시도)
  */
 router.delete(
   '/orders/:id',
@@ -181,8 +187,9 @@ router.delete(
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
-    const refunded = await orderService.cancelOrder(Number(req.params.id), req.user.userId);
-    res.json({ message: '주문이 취소되었습니다', refunded });
+    // refunded = 돌려준 포인트, cardRefunded = 환불한 카드 금액
+    const result = await orderService.cancelOrder(Number(req.params.id), req.user.userId);
+    res.json({ message: '주문이 취소되었습니다', ...result });
   }),
 );
 

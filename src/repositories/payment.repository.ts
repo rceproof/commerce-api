@@ -89,6 +89,25 @@ export async function markDone(
   );
 }
 
+// ── 주문 취소 시 카드 환불 (트랜잭션 내 실행) ──
+
+// 주문의 완료된 카드 결제 (주문당 최대 1개 — 부분 유니크 인덱스로 보장)
+export async function findDonePayment(
+  client: PoolClient,
+  orderId: number,
+): Promise<{ id: number; order_uid: string; payment_key: string | null; amount: number } | null> {
+  const result = await client.query(
+    "SELECT id, order_uid, payment_key, amount FROM payments WHERE order_id = $1 AND status = 'DONE'",
+    [orderId],
+  );
+  return result.rows[0] ?? null;
+}
+
+// 카드 결제 취소 기록
+export async function markCanceled(client: PoolClient, paymentId: number): Promise<void> {
+  await client.query("UPDATE payments SET status = 'CANCELED' WHERE id = $1", [paymentId]);
+}
+
 // ── 웹훅 (트랜잭션 불필요) ──
 
 // 웹훅이 가리키는 결제 조회

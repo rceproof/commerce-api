@@ -7,6 +7,7 @@ const TOSS_PAYMENTS_API = 'https://api.tosspayments.com/v1/payments';
 // 응답을 무한정 기다리며 DB 잠금을 쥐고 있지 않도록 상한을 두고, 넘으면 결제 조회로 확인
 const CONFIRM_TIMEOUT_MS = 30_000;
 const LOOKUP_TIMEOUT_MS = 10_000;
+export const WEBHOOK_LOOKUP_TIMEOUT_MS = 5_000; // 토스가 웹훅 응답을 10초까지 기다리므로 더 짧게
 
 // 응답을 못 받았거나 이런 응답이면 "승인됐을 수도 있음" → 실패로 단정하지 않고 결제 조회로 확인
 const RESULT_UNKNOWN_CODES = [
@@ -64,11 +65,14 @@ export async function confirmPayment(params: {
 }
 
 // 결제 조회 — 승인 결과를 모를 때 토스에 기록된 실제 상태 확인
-export async function getPayment(paymentKey: string): Promise<TossPaymentLookup> {
+export async function getPayment(
+  paymentKey: string,
+  timeoutMs = LOOKUP_TIMEOUT_MS,
+): Promise<TossPaymentLookup> {
   try {
     const res = await fetch(`${TOSS_PAYMENTS_API}/${encodeURIComponent(paymentKey)}`, {
       headers: { Authorization: authHeader() },
-      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
     const payment = (await res.json()) as {

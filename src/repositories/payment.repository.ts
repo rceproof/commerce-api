@@ -91,7 +91,31 @@ export async function markDone(
 
 // ── 웹훅 (트랜잭션 불필요) ──
 
-// 웹훅으로 받은 상태로 동기화
-export async function updateStatusByUid(orderUid: string, status: string): Promise<void> {
-  await pool.query('UPDATE payments SET status = $1 WHERE order_uid = $2', [status, orderUid]);
+// 웹훅이 가리키는 결제 조회
+export async function findByUid(
+  orderUid: string,
+): Promise<{ amount: number; status: string } | null> {
+  const result = await pool.query('SELECT amount, status FROM payments WHERE order_uid = $1', [
+    orderUid,
+  ]);
+  return result.rows[0] ?? null;
+}
+
+// 현재 상태가 from 중 하나일 때만 to로 변경 (검사와 변경을 UPDATE 한 번에 → 동시에 승인 중이어도 안전)
+// 변경했으면 true
+export async function changeStatus(
+  orderUid: string,
+  from: string[],
+  to: string,
+  paymentKey: string,
+): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE payments
+        SET status = $1::varchar,
+            payment_key = COALESCE(payment_key, $2),
+            approved_at = CASE WHEN $1::varchar = 'DONE' THEN now() ELSE approved_at END
+      WHERE order_uid = $3 AND status = ANY($4)`,
+    [to, paymentKey, orderUid, from],
+  );
+  return result.rowCount === 1;
 }

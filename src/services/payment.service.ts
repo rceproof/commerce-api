@@ -117,26 +117,52 @@ export async function confirmPayment(userId: number, input: ConfirmInput) {
   }
 }
 
-// 토스 웹훅 — 서명 검증 후 허용 상태만 동기화. 서명 유효 여부 반환(false=401)
+// 토스 상태 → 우리 상태 + 바꿔도 되는 현재 상태. 취소(CANCELED)에서 되돌아가는 길은 없음
+const WEBHOOK_TRANSITIONS: Record<string, { to: string; from: string[] }> = {
+  DONE: { to: 'DONE', from: ['READY'] },
+  CANCELED: { to: 'CANCELED', from: ['READY', 'DONE'] },
+  ABORTED: { to: 'FAILED', from: ['READY'] }, // 승인 실패
+  EXPIRED: { to: 'FAILED', from: ['READY'] }, // 결제 유효 시간 만료
+};
+
+// 토스 웹훅 — 알림은 "확인해보라"는 신호로만 쓰고, 실제 상태는 토스에 조회해서 반영
+// (늦게 오거나 순서가 바뀐 알림이 현재 상태를 덮어쓰지 않도록). 서명 유효 여부 반환(false=401)
 export async function handleTossWebhook(
   rawBody: Buffer,
   headers: { signature?: string; transmissionTime?: string },
-  body: { eventType?: string; data?: { orderId?: string; status?: string } },
+  body: { eventType?: string; data?: { orderId?: string; paymentKey?: string } },
 ): Promise<boolean> {
   // ① 서명 검증 (위조·재전송 차단)
   const valid = verifyWebhookSignature(rawBody, headers, process.env.TOSS_WEBHOOK_SECRET!);
   if (!valid) return false;
 
-  // ② 결제 상태 이벤트만 처리 (스키마가 허용하는 상태로만 동기화)
+  // ② 우리 결제의 상태 변경 이벤트만 처리
   const { eventType, data } = body ?? {};
-  const allowed = ['DONE', 'CANCELED', 'FAILED'];
-  if (
-    eventType === 'PAYMENT_STATUS_CHANGED' &&
-    data?.orderId &&
-    data?.status &&
-    allowed.includes(data.status)
-  ) {
-    await paymentRepository.updateStatusByUid(data.orderId, data.status);
+  if (eventType !== 'PAYMENT_STATUS_CHANGED' || !data?.orderId || !data.paymentKey) return true;
+  const { orderId, paymentKey } = data;
+  const payment = await paymentRepository.findByUid(orderId);
+  if (!payment) return true;
+
+  // ③ 토스에 실제 상태 조회. 실패하면 503 → 토스가 나중에 웹훅을 다시 보냄
+  const lookup = await tossClient.getPayment(paymentKey, tossClient.WEBHOOK_LOOKUP_TIMEOUT_MS);
+  if (!lookup.ok) {
+    logger.warn({ orderId, reason: lookup.message }, '웹훅 확인용 결제 조회 실패');
+    throw new PaymentPendingError();
+  }
+  const { status, totalAmount } = lookup.payment;
+  if (lookup.payment.orderId !== orderId || totalAmount !== payment.amount) {
+    logger.error({ orderId, totalAmount }, '웹훅 결제의 주문번호·금액 불일치 → 반영 안 함');
+    return true;
+  }
+
+  // ④ 허용된 방향으로만 변경
+  const transition = WEBHOOK_TRANSITIONS[status];
+  if (!transition || payment.status === transition.to) return true; // 처리할 것 없음
+  const { to, from } = transition;
+  if (await paymentRepository.changeStatus(orderId, from, to, paymentKey)) {
+    logger.info({ orderId, from: payment.status, to }, '웹훅으로 결제 상태 변경');
+  } else {
+    logger.warn({ orderId, current: payment.status, toss: status }, '허용되지 않은 상태 변경 → 무시');
   }
   return true;
 }

@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { randomUUID } from 'crypto';
+import { createHmac, randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 
@@ -391,6 +391,135 @@ describe('토스 승인 결과를 모를 때 (타임아웃·5xx)', () => {
 
     expect(res.status).toBe(503);
     expect(await statusOf(orderUid)).toBe('READY');
+  });
+});
+
+describe('POST /webhooks/toss (알림은 신호로만 쓰고, 상태는 토스 조회로 확인)', () => {
+  let token: string;
+  const mockedGetPayment = jest.mocked(tossClient.getPayment);
+
+  // 토스처럼 서명해서 웹훅 전송
+  const sendWebhook = (orderUid: string, status: string, secret?: string) => {
+    const body = JSON.stringify({
+      eventType: 'PAYMENT_STATUS_CHANGED',
+      data: { orderId: orderUid, status, paymentKey: `pk-${orderUid}` },
+    });
+    const sentAt = new Date().toISOString();
+    const signature = createHmac('sha256', secret ?? process.env.TOSS_WEBHOOK_SECRET!)
+      .update(`${body}:${sentAt}`)
+      .digest('base64');
+    return request(app)
+      .post('/webhooks/toss')
+      .set('Content-Type', 'application/json')
+      .set('tosspayments-webhook-transmission-time', sentAt)
+      .set('tosspayments-webhook-signature', `v1:${signature}`)
+      .send(body);
+  };
+
+  // 토스에 조회하면 나오는 실제 상태
+  const tossSays = (orderUid: string, status: string, totalAmount: number) =>
+    mockedGetPayment.mockResolvedValue({
+      ok: true,
+      payment: { orderId: orderUid, status, totalAmount },
+    });
+
+  const setStatus = (orderUid: string, status: string) =>
+    pool.query('UPDATE payments SET status = $1 WHERE order_uid = $2', [status, orderUid]);
+
+  const find = async (orderUid: string) => {
+    const { rows } = await pool.query(
+      'SELECT status, payment_key, approved_at FROM payments WHERE order_uid = $1',
+      [orderUid],
+    );
+    return rows[0];
+  };
+
+  beforeAll(async () => {
+    const u = await createTestUser('payment-webhook@example.com');
+    token = u.token;
+    await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 200000 });
+  });
+
+  beforeEach(() => {
+    mockedGetPayment.mockReset();
+  });
+
+  it('취소된 뒤 늦게 온 "완료" 알림 → 취소 유지', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    await setStatus(orderUid, 'CANCELED');
+    tossSays(orderUid, 'CANCELED', amount);
+
+    const res = await sendWebhook(orderUid, 'DONE');
+
+    expect(res.status).toBe(200);
+    expect((await find(orderUid)).status).toBe('CANCELED');
+  });
+
+  it('승인 결과를 못 받은 결제의 "완료" 알림 → DONE, 결제 키·승인 시각 기록', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    tossSays(orderUid, 'DONE', amount);
+
+    const res = await sendWebhook(orderUid, 'DONE');
+
+    expect(res.status).toBe(200);
+    const payment = await find(orderUid);
+    expect(payment.status).toBe('DONE');
+    expect(payment.payment_key).toBe(`pk-${orderUid}`);
+    expect(payment.approved_at).not.toBeNull();
+  });
+
+  it('조회한 금액이 다르면 반영하지 않음', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    tossSays(orderUid, 'DONE', amount + 1);
+
+    const res = await sendWebhook(orderUid, 'DONE');
+
+    expect(res.status).toBe(200);
+    expect((await find(orderUid)).status).toBe('READY');
+  });
+
+  it('결제 만료(EXPIRED) → FAILED', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    tossSays(orderUid, 'EXPIRED', amount);
+
+    const res = await sendWebhook(orderUid, 'EXPIRED');
+
+    expect(res.status).toBe(200);
+    expect((await find(orderUid)).status).toBe('FAILED');
+  });
+
+  it('완료된 결제의 취소 → CANCELED', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    await setStatus(orderUid, 'DONE');
+    tossSays(orderUid, 'CANCELED', amount);
+
+    const res = await sendWebhook(orderUid, 'CANCELED');
+
+    expect(res.status).toBe(200);
+    expect((await find(orderUid)).status).toBe('CANCELED');
+  });
+
+  it('토스 조회 실패 → 503(토스가 나중에 다시 보냄), 상태 유지', async () => {
+    const { orderUid } = await createReadyPayment(token);
+    mockedGetPayment.mockResolvedValue({ ok: false, message: 'TimeoutError' });
+
+    const res = await sendWebhook(orderUid, 'DONE');
+
+    expect(res.status).toBe(503);
+    expect((await find(orderUid)).status).toBe('READY');
+  });
+
+  it('위조 서명 → 401, 토스 조회도 하지 않음', async () => {
+    const { orderUid } = await createReadyPayment(token);
+
+    const res = await sendWebhook(orderUid, 'DONE', 'wrong-secret');
+
+    expect(res.status).toBe(401);
+    expect(mockedGetPayment).not.toHaveBeenCalled();
+    expect((await find(orderUid)).status).toBe('READY');
   });
 });
 

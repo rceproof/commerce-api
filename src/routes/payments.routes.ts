@@ -128,6 +128,8 @@ router.post(
  *         description: 원본 바디 없음
  *       401:
  *         description: 유효하지 않은 서명
+ *       503:
+ *         description: 토스 결제 조회 실패 (토스가 나중에 다시 전송)
  */
 router.post(
   '/webhooks/toss',

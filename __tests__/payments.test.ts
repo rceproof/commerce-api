@@ -303,6 +303,148 @@ describe('같은 주문의 결제가 2개일 때 이중 승인 방어', () => {
   });
 });
 
+describe('토스 승인 결과를 모를 때 (타임아웃·5xx)', () => {
+  let token: string;
+  const mockedGetPayment = jest.mocked(tossClient.getPayment);
+  const unknown = { ok: false as const, unknown: true as const, message: 'TimeoutError' };
+
+  const confirm = (orderUid: string, amount: number, paymentKey: string) =>
+    request(app)
+      .post('/payments/confirm')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentKey, orderId: orderUid, amount });
+
+  const statusOf = async (orderUid: string) => {
+    const { rows } = await pool.query('SELECT status FROM payments WHERE order_uid = $1', [
+      orderUid,
+    ]);
+    return rows[0].status as string;
+  };
+
+  beforeAll(async () => {
+    const u = await createTestUser('payment-unknown@example.com');
+    token = u.token;
+    await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 200000 });
+  });
+
+  beforeEach(() => {
+    mockedConfirm.mockReset();
+    mockedGetPayment.mockReset();
+  });
+
+  it('조회해보니 승인됨(DONE) → 200 DONE, 실패로 기록하지 않음', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    mockedConfirm.mockResolvedValue(unknown);
+    mockedGetPayment.mockResolvedValue({
+      ok: true,
+      payment: { orderId: orderUid, status: 'DONE', totalAmount: amount },
+    });
+
+    const res = await confirm(orderUid, amount, randomUUID());
+
+    expect(res.status).toBe(200);
+    expect(await statusOf(orderUid)).toBe('DONE');
+  });
+
+  it('조회도 실패 → 503, READY 유지 → 같은 요청 재시도로 승인', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    const paymentKey = randomUUID();
+    mockedConfirm.mockResolvedValueOnce(unknown);
+    mockedGetPayment.mockResolvedValue({ ok: false, message: 'TimeoutError' });
+
+    const first = await confirm(orderUid, amount, paymentKey);
+    expect(first.status).toBe(503);
+    expect(await statusOf(orderUid)).toBe('READY');
+
+    mockedConfirm.mockResolvedValueOnce({ ok: true, data: {} });
+    const retry = await confirm(orderUid, amount, paymentKey);
+    expect(retry.status).toBe(200);
+    expect(await statusOf(orderUid)).toBe('DONE');
+  });
+
+  it('조회해보니 승인 실패(ABORTED) → 502, FAILED 기록', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    mockedConfirm.mockResolvedValue(unknown);
+    mockedGetPayment.mockResolvedValue({
+      ok: true,
+      payment: { orderId: orderUid, status: 'ABORTED', totalAmount: amount },
+    });
+
+    const res = await confirm(orderUid, amount, randomUUID());
+
+    expect(res.status).toBe(502);
+    expect(await statusOf(orderUid)).toBe('FAILED');
+  });
+
+  it('조회 결과의 금액이 다르면 승인으로 인정하지 않음 → 503, READY 유지', async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    mockedConfirm.mockResolvedValue(unknown);
+    mockedGetPayment.mockResolvedValue({
+      ok: true,
+      payment: { orderId: orderUid, status: 'DONE', totalAmount: amount + 1 },
+    });
+
+    const res = await confirm(orderUid, amount, randomUUID());
+
+    expect(res.status).toBe(503);
+    expect(await statusOf(orderUid)).toBe('READY');
+  });
+});
+
+describe('tossClient (fetch 대역으로 실제 모듈 검증)', () => {
+  const real = jest.requireActual<typeof tossClient>('../src/tossClient');
+  const params = { paymentKey: 'pk_test', orderId: 'order-uid-1', amount: 25000 };
+  const jsonResponse = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status });
+  let fetchSpy: jest.SpiedFunction<typeof fetch>;
+
+  beforeEach(() => {
+    fetchSpy = jest.spyOn(global, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  it('승인 요청에 주문별 멱등키와 타임아웃을 붙인다', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { status: 'DONE' }));
+
+    await real.confirmPayment(params);
+
+    const init = fetchSpy.mock.calls[0][1]!;
+    expect((init.headers as Record<string, string>)['Idempotency-Key']).toBe(
+      'confirm-order-uid-1',
+    );
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('타임아웃·네트워크 오류 → 결과 불명', async () => {
+    fetchSpy.mockRejectedValue(Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
+
+    expect(await real.confirmPayment(params)).toEqual({
+      ok: false,
+      unknown: true,
+      message: 'TimeoutError',
+    });
+  });
+
+  it('5xx·이미 처리된 결제 → 결과 불명, 카드 거절 같은 4xx → 거절', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse(500, { code: 'FAILED_INTERNAL_SYSTEM_PROCESSING' }))
+      .mockResolvedValueOnce(jsonResponse(400, { code: 'ALREADY_PROCESSED_PAYMENT' }))
+      .mockResolvedValueOnce(
+        jsonResponse(403, { code: 'REJECT_CARD_COMPANY', message: '카드사 거절' }),
+      );
+
+    expect(await real.confirmPayment(params)).toMatchObject({ ok: false, unknown: true });
+    expect(await real.confirmPayment(params)).toMatchObject({ ok: false, unknown: true });
+    expect(await real.confirmPayment(params)).toEqual({ ok: false, message: '카드사 거절' });
+  });
+});
+
 afterAll(async () => {
   await pool.end();
 });

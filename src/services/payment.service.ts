@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import pool from '../db';
+import logger from '../logger';
 import * as tossClient from '../tossClient';
 import { verifyWebhookSignature } from '../tossWebhook';
 import * as paymentRepository from '../repositories/payment.repository';
@@ -8,6 +9,7 @@ import {
   ConflictError,
   BadRequestError,
   PaymentGatewayError,
+  PaymentPendingError,
 } from '../errors/AppError';
 
 // 결제 시작 — 서버의 orders.total로만 금액 결정, order_uid 발급
@@ -75,12 +77,30 @@ export async function confirmPayment(userId: number, input: ConfirmInput) {
       amount: payment.amount,
     });
 
-    if (!tossResult.ok) {
-      // 토스 거부 → 실패로 기록하고 커밋 후 502 (커밋했으니 롤백 안 함)
+    // 결과 불명(타임아웃·5xx 등) → 실패로 단정하지 않고 토스 결제 조회로 실제 상태 확인
+    let approved = tossResult.ok;
+    if (!tossResult.ok && tossResult.unknown) {
+      logger.warn({ orderId, reason: tossResult.message }, '토스 승인 결과 불명 → 결제 조회');
+      const lookup = await tossClient.getPayment(paymentKey);
+      // 주문번호·금액까지 일치해야 이 결제의 승인으로 인정
+      const matches =
+        lookup.ok &&
+        lookup.payment.orderId === orderId &&
+        lookup.payment.totalAmount === payment.amount;
+      if (matches && lookup.payment.status === 'DONE') {
+        approved = true;
+      } else if (!(matches && ['ABORTED', 'EXPIRED'].includes(lookup.payment.status))) {
+        // 여전히 모름 → READY 유지(롤백), 같은 요청으로 재시도하면 같은 멱등키로 다시 확인
+        throw new PaymentPendingError();
+      }
+    }
+
+    if (!approved) {
+      // 토스 거부(또는 조회 결과 승인 실패·만료) → 실패로 기록하고 커밋 후 502 (커밋했으니 롤백 안 함)
       await paymentRepository.markFailed(client, payment.id);
       await client.query('COMMIT');
       committed = true;
-      throw new PaymentGatewayError(tossResult.message);
+      throw new PaymentGatewayError(tossResult.ok ? undefined : tossResult.message);
     }
 
     // 승인 성공 → DONE + 멱등성 키 + 승인 시각

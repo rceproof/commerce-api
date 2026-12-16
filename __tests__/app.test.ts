@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../src/app';
 import pool from '../src/db';
+import { Client } from 'pg';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 
@@ -423,6 +424,41 @@ describe('POST /login (rate limiter)', () => {
 
   afterAll(() => {
     delete process.env.RATE_LIMIT_IN_TEST; // 다른 블록엔 영향 없게 복원
+  });
+});
+
+// ─── DB 연결 끊김 (DB 재시작·장애 상황) ───
+describe('DB 연결이 끊겨도 서버가 죽지 않음', () => {
+  // 연결을 하나 빌려 서버 쪽에서 강제로 끊음 (DB 재시작과 같은 상황)
+  async function killConnection(whileIdle: boolean) {
+    const client = await pool.connect();
+    const { rows } = await client.query('SELECT pg_backend_pid() AS pid');
+    if (whileIdle) client.release();
+
+    const admin = new Client({
+      host: process.env.DB_HOST,
+      port: Number(process.env.DB_PORT),
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      database: process.env.DB_NAME_TEST,
+    });
+    await admin.connect();
+    await admin.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
+    await admin.end();
+    await new Promise((resolve) => setTimeout(resolve, 200)); // 끊김이 전달될 시간
+    return client;
+  }
+
+  it('쉬고 있던 연결이 끊겨도 다음 요청은 정상 처리', async () => {
+    await killConnection(true);
+    expect((await request(app).get('/products')).status).toBe(200);
+  });
+
+  it('사용 중인 연결이 끊기면 그 작업만 실패하고 다음 요청은 정상 처리', async () => {
+    const client = await killConnection(false);
+    await expect(client.query('SELECT 1')).rejects.toThrow();
+    client.release();
+    expect((await request(app).get('/products')).status).toBe(200);
   });
 });
 

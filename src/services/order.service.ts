@@ -3,7 +3,9 @@ import pool from '../db';
 import logger from '../logger';
 import * as tossClient from '../tossClient';
 import * as orderRepository from '../repositories/order.repository';
+import type { PaymentMethod } from '../repositories/order.repository';
 import * as paymentRepository from '../repositories/payment.repository';
+import type { RefundTarget } from '../repositories/payment.repository';
 import {
   NotFoundError,
   BadRequestError,
@@ -29,8 +31,15 @@ export async function getOrder(orderId: number, userId: number) {
   return order;
 }
 
-// 주문 생성 — 포인트 차감과 주문 INSERT를 한 트랜잭션으로 (원자성 보장)
-export async function createOrder(userId: number, productId: number, quantity: number) {
+// 주문 생성 — 결제 수단은 하나만
+// point: 포인트 차감과 주문 INSERT를 한 트랜잭션으로 (주문과 동시에 결제 완료)
+// card: 포인트는 안 씀. 미결제 주문으로 만들고 토스 승인(/payments)이 끝나면 결제 완료
+export async function createOrder(
+  userId: number,
+  productId: number,
+  quantity: number,
+  paymentMethod: PaymentMethod,
+) {
   const client = await pool.connect();
   try {
     // 상품 조회는 BEGIN 전(트랜잭션 밖) — 없으면 바로 404
@@ -47,11 +56,12 @@ export async function createOrder(userId: number, productId: number, quantity: n
       if (points === null) {
         throw new NotFoundError('사용자를 찾을 수 없습니다');
       }
-      if (points < total) {
-        throw new BadRequestError('포인트가 부족합니다');
+      if (paymentMethod === 'point') {
+        if (points < total) {
+          throw new BadRequestError('포인트가 부족합니다');
+        }
+        await orderRepository.deductPoints(client, userId, total);
       }
-
-      await orderRepository.deductPoints(client, userId, total);
       const order = await orderRepository.insertOrder(
         client,
         userId,
@@ -59,6 +69,7 @@ export async function createOrder(userId: number, productId: number, quantity: n
         product.name,
         quantity,
         total,
+        paymentMethod,
       );
 
       await client.query('COMMIT');
@@ -72,36 +83,63 @@ export async function createOrder(userId: number, productId: number, quantity: n
   }
 }
 
-// 카드로 결제한 주문이면 토스에 전액 취소 요청. 환불한 카드 금액 반환 (카드 결제가 없으면 0)
-// 취소가 확인되지 않으면 예외 → 주문 취소도 롤백 (주문만 취소되고 카드 돈은 안 돌아오는 상황 방지)
-async function refundCard(client: PoolClient, orderId: number): Promise<number> {
-  const payment = await paymentRepository.findDonePayment(client, orderId);
-  if (!payment) return 0;
-  if (!payment.payment_key) {
-    logger.error({ orderId }, '결제 키가 없는 완료 결제 → 자동 환불 불가');
-    throw new ConflictError('자동으로 환불할 수 없는 결제입니다. 고객센터로 문의해주세요');
-  }
+const REFUND_PENDING_MESSAGE = '환불 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요';
 
-  const result = await tossClient.cancelPayment(payment.payment_key, '고객 주문 취소');
-  if (!result.ok) {
-    // 응답을 못 받았거나 "이미 취소됨"이면 실제로는 취소됐을 수 있음 → 토스 조회로 확인
-    logger.warn({ orderId, reason: result.reason }, '토스 취소 실패 → 결제 조회');
-    const lookup = await tossClient.getPayment(payment.payment_key);
-    if (!lookup.ok || lookup.payment.orderId !== payment.order_uid) {
-      throw new PaymentPendingError('환불 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요');
+// 주문의 카드 결제를 모두 환불. 환불한 카드 금액 반환 (카드 결제가 없으면 0)
+// 환불이 확인되지 않으면 예외 → 주문 취소도 롤백 (주문만 취소되고 카드 돈은 안 돌아오는 상황 방지)
+async function refundCard(client: PoolClient, orderId: number): Promise<number> {
+  let refunded = 0;
+  for (const payment of await paymentRepository.findRefundTargets(client, orderId)) {
+    if (!payment.payment_key) {
+      logger.error({ orderId }, '결제 키가 없는 완료 결제 → 자동 환불 불가');
+      throw new ConflictError('자동으로 환불할 수 없는 결제입니다. 고객센터로 문의해주세요');
     }
-    if (lookup.payment.status !== 'CANCELED') {
-      throw new PaymentGatewayError(
-        result.message,
-        '카드 환불에 실패해 주문을 취소하지 않았습니다. 잠시 후 다시 시도해주세요',
-      );
-    }
+    // 승인 결과를 몰랐던 결제 → 실제로 승인됐을 때만 환불
+    if (payment.status === 'READY' && !(await wasApproved(payment, payment.payment_key))) continue;
+
+    await cancelCardPayment(payment, payment.payment_key);
+    await paymentRepository.markCanceled(client, payment.id);
+    refunded += payment.amount;
   }
-  await paymentRepository.markCanceled(client, payment.id);
-  return payment.amount;
+  return refunded;
 }
 
-// 주문 취소(환불) — 카드 환불, 주문 취소, 포인트 환불을 한 트랜잭션으로. 환불 금액 반환
+// 승인 결과를 몰랐던 결제가 토스에서는 승인됐는지 확인
+async function wasApproved(payment: RefundTarget, paymentKey: string): Promise<boolean> {
+  const lookup = await tossClient.getPayment(paymentKey);
+  if (!lookup.ok) {
+    if (lookup.notFound) return false; // 토스에 없는 결제 = 승인된 적 없음
+    throw new PaymentPendingError(REFUND_PENDING_MESSAGE);
+  }
+  if (lookup.payment.orderId !== payment.order_uid) return false;
+  // 아직 승인 처리 중일 수 있음 → 끝날 때까지 취소 보류 (승인 안 되면 토스가 10분 뒤 만료 처리)
+  if (lookup.payment.status === 'IN_PROGRESS') {
+    throw new PaymentPendingError(REFUND_PENDING_MESSAGE);
+  }
+  return ['DONE', 'CANCELED', 'PARTIAL_CANCELED'].includes(lookup.payment.status);
+}
+
+// 토스에 전액 취소 요청. 정상 반환 = 취소 확인됨
+async function cancelCardPayment(payment: RefundTarget, paymentKey: string): Promise<void> {
+  const result = await tossClient.cancelPayment(paymentKey, '고객 주문 취소');
+  if (result.ok) return;
+
+  // 응답을 못 받았거나 "이미 취소됨"이면 실제로는 취소됐을 수 있음 → 토스 조회로 확인
+  logger.warn({ orderUid: payment.order_uid, reason: result.reason }, '토스 취소 실패 → 결제 조회');
+  const lookup = await tossClient.getPayment(paymentKey);
+  if (!lookup.ok || lookup.payment.orderId !== payment.order_uid) {
+    throw new PaymentPendingError(REFUND_PENDING_MESSAGE);
+  }
+  if (lookup.payment.status !== 'CANCELED') {
+    throw new PaymentGatewayError(
+      result.message,
+      '카드 환불에 실패해 주문을 취소하지 않았습니다. 잠시 후 다시 시도해주세요',
+    );
+  }
+}
+
+// 주문 취소(환불) — 낸 수단으로 환불. 포인트·카드 환불 금액 반환
+// (결제 수단이 나뉘기 전의 옛 주문은 포인트와 카드를 둘 다 냈을 수 있어 둘 다 확인)
 export async function cancelOrder(
   orderId: number,
   userId: number,
@@ -119,10 +157,11 @@ export async function cancelOrder(
       // 토스 취소 후 DB 저장이 실패해도, 다시 취소하면 조회로 "취소됨"을 확인해 이어서 처리됨
       const cardRefunded = await refundCard(client, orderId);
       await orderRepository.markCancelled(client, orderId);
-      await orderRepository.refundPoints(client, userId, order.total);
+      const refunded = order.payment_method === 'point' ? order.total : 0;
+      if (refunded > 0) await orderRepository.refundPoints(client, userId, refunded);
 
       await client.query('COMMIT');
-      return { refunded: order.total, cardRefunded };
+      return { refunded, cardRefunded };
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;

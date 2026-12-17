@@ -27,7 +27,7 @@ export type TossCancelResult = { ok: true } | { ok: false; message?: string; rea
 
 export type TossPaymentLookup =
   | { ok: true; payment: { orderId: string; status: string; totalAmount: number } }
-  | { ok: false; message: string };
+  | { ok: false; notFound?: boolean; message: string }; // notFound = 토스에 없는 결제
 
 function authHeader() {
   return 'Basic ' + Buffer.from(process.env.TOSS_SECRET_KEY! + ':').toString('base64');
@@ -101,7 +101,9 @@ export async function getPayment(
       headers: { Authorization: authHeader() },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
+    if (!res.ok) {
+      return { ok: false, notFound: res.status === 404, message: `HTTP ${res.status}` };
+    }
     const payment = (await res.json()) as {
       orderId: string;
       status: string;

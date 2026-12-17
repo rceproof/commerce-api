@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { param, query } from 'express-validator';
+import { body, param, query } from 'express-validator';
 import { authenticateToken } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import * as orderService from '../services/order.service';
@@ -101,7 +101,8 @@ router.get(
  * @swagger
  * /orders:
  *   post:
- *      summary: 주문 생성 (결제)
+ *      summary: 주문 생성 (포인트 또는 카드)
+ *      description: "paymentMethod가 point면 포인트를 차감해 바로 결제 완료, card면 포인트 없이 미결제 주문을 만들고 [결제 데모](/checkout.html)에서 카드로 결제합니다."
  *      tags: [주문]
  *      security:
  *        - bearerAuth: []
@@ -119,6 +120,10 @@ router.get(
  *                quantity:
  *                  type: integer
  *                  example: 1
+ *                paymentMethod:
+ *                  type: string
+ *                  enum: [point, card]
+ *                  default: point
  *      responses:
  *        201:
  *          description: 주문 생성 성공
@@ -136,13 +141,26 @@ router.post(
   authenticateToken,
   intField('productId', PG_INT_MAX, 'productId는 1 이상의 정수여야 합니다'),
   intField('quantity', 1000, 'quantity는 1~1000 사이의 정수여야 합니다'),
+  body('paymentMethod')
+    .optional()
+    .not()
+    .isArray()
+    .withMessage('paymentMethod는 point 또는 card여야 합니다')
+    .bail()
+    .isIn(['point', 'card'])
+    .withMessage('paymentMethod는 point 또는 card여야 합니다'),
   asyncHandler(async (req, res) => {
     const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
-    const { productId, quantity } = req.body;
-    const order = await orderService.createOrder(req.user.userId, productId, quantity);
+    const { productId, quantity, paymentMethod = 'point' } = req.body;
+    const order = await orderService.createOrder(
+      req.user.userId,
+      productId,
+      quantity,
+      paymentMethod,
+    );
     res.status(201).json(order);
   }),
 );

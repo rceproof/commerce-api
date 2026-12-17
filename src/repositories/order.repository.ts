@@ -1,6 +1,8 @@
 import pool from '../db';
 import type { PoolClient } from 'pg';
 
+export type PaymentMethod = 'point' | 'card';
+
 // ── 읽기 (트랜잭션 불필요: pool 직접) ──
 
 // 유저의 주문 총 개수
@@ -9,14 +11,15 @@ export async function countByUser(userId: number): Promise<number> {
   return Number(result.rows[0].count);
 }
 
-// 유저의 주문 한 페이지 (각 주문에 결제완료 여부 paid 포함, IDOR 방어: user_id 조건)
+// 유저의 주문 한 페이지 (IDOR 방어: user_id 조건)
+// paid = 결제완료 여부 — 포인트 주문은 주문과 동시에 결제됨, 카드 주문은 완료된 카드 결제가 있어야 함
 export async function findPageByUser(userId: number, limit: number, offset: number) {
   const result = await pool.query(
     `SELECT *,
-            EXISTS (
+            (payment_method = 'point' OR EXISTS (
               SELECT 1 FROM payments p
               WHERE p.order_id = orders.order_id AND p.status = 'DONE'
-            ) AS paid
+            )) AS paid
        FROM orders WHERE user_id = $1 ORDER BY order_id LIMIT $2 OFFSET $3`,
     [userId, limit, offset],
   );
@@ -66,10 +69,11 @@ export async function insertOrder(
   product: string,
   quantity: number,
   total: number,
+  paymentMethod: PaymentMethod,
 ) {
   const result = await client.query(
-    'INSERT INTO orders (user_id, product_id, product, quantity, total) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-    [userId, productId, product, quantity, total],
+    'INSERT INTO orders (user_id, product_id, product, quantity, total, payment_method) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+    [userId, productId, product, quantity, total, paymentMethod],
   );
   return result.rows[0];
 }
@@ -79,9 +83,9 @@ export async function lockActiveOrder(
   client: PoolClient,
   orderId: number,
   userId: number,
-): Promise<{ total: number } | null> {
+): Promise<{ total: number; payment_method: PaymentMethod } | null> {
   const result = await client.query(
-    "SELECT total FROM orders WHERE order_id = $1 AND user_id = $2 AND status = 'active' FOR UPDATE",
+    "SELECT total, payment_method FROM orders WHERE order_id = $1 AND user_id = $2 AND status = 'active' FOR UPDATE",
     [orderId, userId],
   );
   return result.rows[0] ?? null;

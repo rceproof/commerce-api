@@ -4,9 +4,9 @@ import app from './app';
 import pool from './db';
 import logger from './logger';
 
-// 처리 중인 요청을 기다리는 상한 — 가장 긴 요청(토스 승인 30초 + 결제 조회 10초)보다 길게
-// docker-compose의 stop_grace_period(50초)보다는 짧게 (넘으면 Docker가 강제 종료)
-const SHUTDOWN_TIMEOUT_MS = 45_000;
+// 처리 중인 요청을 기다리는 상한 — 가장 긴 요청(환불: 결제 조회 10초 + 취소 30초 + 재조회 10초)보다 길게
+// docker-compose의 stop_grace_period(60초)보다는 짧게 (넘으면 Docker가 강제 종료)
+const SHUTDOWN_TIMEOUT_MS = 55_000;
 
 // 종료 신호: SIGTERM = docker stop·배포, SIGINT = 개발 중 Ctrl+C
 function onShutdownSignal(handler: () => void) {

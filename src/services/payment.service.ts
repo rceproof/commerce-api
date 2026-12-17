@@ -21,6 +21,9 @@ export async function startPayment(userId: number, orderId: number) {
   if (order.status !== 'active') {
     throw new ConflictError('취소된 주문은 결제할 수 없습니다');
   }
+  if (order.payment_method !== 'card') {
+    throw new ConflictError('포인트로 이미 결제한 주문입니다');
+  }
   if (await paymentRepository.hasDonePayment(orderId)) {
     throw new ConflictError('이미 결제가 완료된 주문입니다');
   }
@@ -61,6 +64,10 @@ export async function confirmPayment(userId: number, input: ConfirmInput) {
     if (order.status !== 'active') {
       throw new ConflictError('취소된 주문은 결제할 수 없습니다');
     }
+    // 포인트 주문은 카드로 또 결제하지 않음 (한 주문에 결제 수단 하나)
+    if (order.payment_method !== 'card') {
+      throw new ConflictError('포인트로 이미 결제한 주문입니다');
+    }
     // 같은 주문의 다른 결제가 이미 완료됐으면 거부 (토스 호출 전에 차단)
     if (await paymentRepository.hasDonePayment(order.order_id, client)) {
       throw new ConflictError('이미 결제가 완료된 주문입니다');
@@ -90,7 +97,13 @@ export async function confirmPayment(userId: number, input: ConfirmInput) {
       if (matches && lookup.payment.status === 'DONE') {
         approved = true;
       } else if (!(matches && ['ABORTED', 'EXPIRED'].includes(lookup.payment.status))) {
-        // 여전히 모름 → READY 유지(롤백), 같은 요청으로 재시도하면 같은 멱등키로 다시 확인
+        // 여전히 모름 → READY 유지, 같은 요청으로 재시도하면 같은 멱등키로 다시 확인
+        // 결제 키는 저장해 둠 → 재시도하지 않고 주문을 취소해도 실제 승인 여부를 확인해 환불
+        if (!lookup.ok || matches) {
+          await paymentRepository.savePaymentKey(client, payment.id, paymentKey);
+          await client.query('COMMIT');
+          committed = true;
+        }
         throw new PaymentPendingError();
       }
     }
@@ -161,6 +174,9 @@ export async function handleTossWebhook(
   const { to, from } = transition;
   if (await paymentRepository.changeStatus(orderId, from, to, paymentKey)) {
     logger.info({ orderId, from: payment.status, to }, '웹훅으로 결제 상태 변경');
+    if (to === 'DONE' && (await paymentRepository.isOrderCancelled(orderId))) {
+      logger.error({ orderId }, '취소된 주문의 결제가 승인됨 → 수동 환불 필요');
+    }
   } else {
     logger.warn({ orderId, current: payment.status, toss: status }, '허용되지 않은 상태 변경 → 무시');
   }

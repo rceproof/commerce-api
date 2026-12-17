@@ -27,7 +27,7 @@ services:
   app:
     build: .
     restart: unless-stopped
-    stop_grace_period: 50s # 처리 중인 요청을 끝낼 시간 (기본 10초면 결제 승인 대기 중에 강제 종료될 수 있음)
+    stop_grace_period: 60s # 처리 중인 요청을 끝낼 시간 (기본 10초면 결제 승인 대기 중에 강제 종료될 수 있음)
     logging: *default-logging
     environment:
       DB_HOST: db

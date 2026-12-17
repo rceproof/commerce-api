@@ -7,9 +7,9 @@ import type { Pool, PoolClient } from 'pg';
 export async function findOrderForPayment(
   orderId: number,
   userId: number,
-): Promise<{ total: number; status: string } | null> {
+): Promise<{ total: number; status: string; payment_method: string } | null> {
   const result = await pool.query(
-    'SELECT total, status FROM orders WHERE order_id = $1 AND user_id = $2',
+    'SELECT total, status, payment_method FROM orders WHERE order_id = $1 AND user_id = $2',
     [orderId, userId],
   );
   return result.rows[0] ?? null;
@@ -43,9 +43,9 @@ export async function lockOrderByPaymentUid(
   client: PoolClient,
   orderUid: string,
   userId: number,
-): Promise<{ order_id: number; status: string } | null> {
+): Promise<{ order_id: number; status: string; payment_method: string } | null> {
   const result = await client.query(
-    `SELECT o.order_id, o.status
+    `SELECT o.order_id, o.status, o.payment_method
        FROM orders o
        JOIN payments p ON p.order_id = o.order_id
       WHERE p.order_uid = $1 AND o.user_id = $2
@@ -89,18 +89,39 @@ export async function markDone(
   );
 }
 
+// 승인 결과를 모를 때 결제 키만 저장 (READY 유지) → 주문을 취소할 때 이 키로 실제 승인 여부를 확인
+export async function savePaymentKey(
+  client: PoolClient,
+  paymentId: number,
+  paymentKey: string,
+): Promise<void> {
+  await client.query('UPDATE payments SET payment_key = $1 WHERE id = $2', [paymentKey, paymentId]);
+}
+
 // ── 주문 취소 시 카드 환불 (트랜잭션 내 실행) ──
 
-// 주문의 완료된 카드 결제 (주문당 최대 1개 — 부분 유니크 인덱스로 보장)
-export async function findDonePayment(
+export interface RefundTarget {
+  id: number;
+  order_uid: string;
+  payment_key: string | null;
+  amount: number;
+  status: 'DONE' | 'READY';
+}
+
+// 환불을 확인할 카드 결제 — 완료된 결제 + 승인 결과를 몰랐던 결제(READY인데 결제 키가 있음)
+export async function findRefundTargets(
   client: PoolClient,
   orderId: number,
-): Promise<{ id: number; order_uid: string; payment_key: string | null; amount: number } | null> {
+): Promise<RefundTarget[]> {
   const result = await client.query(
-    "SELECT id, order_uid, payment_key, amount FROM payments WHERE order_id = $1 AND status = 'DONE'",
+    `SELECT id, order_uid, payment_key, amount, status
+       FROM payments
+      WHERE order_id = $1
+        AND (status = 'DONE' OR (status = 'READY' AND payment_key IS NOT NULL))
+      ORDER BY id`,
     [orderId],
   );
-  return result.rows[0] ?? null;
+  return result.rows;
 }
 
 // 카드 결제 취소 기록
@@ -118,6 +139,17 @@ export async function findByUid(
     orderUid,
   ]);
   return result.rows[0] ?? null;
+}
+
+// 결제가 속한 주문이 취소됐는지
+export async function isOrderCancelled(orderUid: string): Promise<boolean> {
+  const result = await pool.query(
+    `SELECT 1 FROM orders o
+       JOIN payments p ON p.order_id = o.order_id
+      WHERE p.order_uid = $1 AND o.status = 'cancelled'`,
+    [orderUid],
+  );
+  return result.rows.length > 0;
 }
 
 // 현재 상태가 from 중 하나일 때만 to로 변경 (검사와 변경을 UPDATE 한 번에 → 동시에 승인 중이어도 안전)

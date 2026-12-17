@@ -93,8 +93,9 @@
       <strong>사용 방법</strong>
       <ol>
         <li><b>로그인</b> → 토큰 자동 발급 + 내 주문 목록 표시</li>
-        <li>목록에서 <b>미결제 주문을 선택</b> → <b>결제 준비</b></li>
+        <li>상품을 골라 <b>카드로 주문하기</b> → 목록에서 <b>미결제 주문을 선택</b> → <b>결제 준비</b></li>
         <li><b>결제하기</b> → 토스 테스트 결제창에서 완료</li>
+        <li>결제한 주문을 <b>취소</b>하면 카드 결제도 함께 취소됩니다</li>
       </ol>
       ※ 결제는 브라우저 결제창이 필요해 Swagger가 아닌 이 페이지에서 테스트합니다.
     </div>
@@ -105,6 +106,12 @@
       <label>비밀번호: <input id="password" type="password" size="14" value="test1234" /></label>
       <button id="login-btn">로그인</button>
       <span id="login-status"></span>
+    </div>
+
+    <!-- 카드 주문 만들기 (포인트 없이 주문 → 아래에서 카드로 결제) -->
+    <div class="step">
+      <label>상품: <select id="product"></select></label>
+      <button id="order-btn">카드로 주문하기</button>
     </div>
 
     <!-- ① 주문 선택 -->
@@ -172,13 +179,18 @@
           const row = document.createElement('div');
           row.className = 'order-row';
           const info = `#${o.order_id} · ${o.product} · ${Number(o.total).toLocaleString()}원`;
-          const badge = o.paid
-            ? `<span class="badge done">결제완료</span>`
-            : `<span class="badge unpaid">미결제</span>`;
+          const cancelled = o.status === 'cancelled';
+          const badge = cancelled
+            ? `<span class="badge done">취소됨</span>`
+            : o.paid
+              ? `<span class="badge done">결제완료</span>`
+              : `<span class="badge unpaid">미결제</span>`;
           // 선택 버튼은 모든 주문에 (결제완료 선택 시 409 중복결제 방어 시연 가능)
           row.innerHTML =
             `<span>${info} ${badge}</span>` +
-            `<button class="pick-btn" data-id="${o.order_id}">선택</button>`;
+            `<span><button class="pick-btn" data-id="${o.order_id}">선택</button>` +
+            (cancelled ? '' : ` <button class="cancel-btn" data-id="${o.order_id}">취소</button>`) +
+            `</span>`;
           box.appendChild(row);
         });
         box.querySelectorAll('.pick-btn').forEach((btn) => {
@@ -189,6 +201,61 @@
           });
         });
       }
+
+      // 주문 취소 → 낸 수단으로 환불
+      document.getElementById('order-list').addEventListener('click', async (e) => {
+        if (!e.target.classList.contains('cancel-btn')) return;
+        const id = e.target.dataset.id;
+        if (!confirm(`주문 #${id}을 취소할까요?`)) return;
+        e.target.disabled = true;
+        const res = await fetch('/orders/' + id, {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer ' + document.getElementById('token').value },
+        });
+        const data = await res.json();
+        alert(
+          res.ok
+            ? `취소 완료 (카드 환불 ${data.cardRefunded.toLocaleString()}원, 포인트 환불 ${data.refunded.toLocaleString()}P)`
+            : data.error || '취소 실패',
+        );
+        await loadOrders();
+      });
+
+      // 상품 목록
+      (async () => {
+        const products = await (await fetch('/products')).json();
+        products.forEach((p) => {
+          const option = document.createElement('option');
+          option.value = p.id;
+          option.textContent = `${p.name} · ${Number(p.price).toLocaleString()}원`;
+          document.getElementById('product').appendChild(option);
+        });
+      })();
+
+      // 카드 주문 만들기
+      document.getElementById('order-btn').addEventListener('click', async () => {
+        const token = document.getElementById('token').value;
+        if (!token) {
+          alert('먼저 로그인하세요.');
+          return;
+        }
+        const res = await fetch('/orders', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productId: Number(document.getElementById('product').value),
+            quantity: 1,
+            paymentMethod: 'card',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || '주문 실패');
+          return;
+        }
+        await loadOrders();
+        document.querySelector(`.pick-btn[data-id="${data.order_id}"]`)?.click(); // 방금 만든 주문 선택
+      });
 
       // ② 결제 준비
       document.getElementById('prepare-btn').addEventListener('click', async () => {

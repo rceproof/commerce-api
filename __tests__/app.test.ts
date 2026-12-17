@@ -17,6 +17,10 @@ async function createTestUser(email: string, password = 'password123#') {
   return { userId, token };
 }
 
+// 포인트가 필요한 테스트 준비 (실제 충전은 카드 결제가 필요해 잔액을 직접 설정)
+const setPoints = (userId: number, points: number) =>
+  pool.query('UPDATE users SET points = $1 WHERE id = $2', [points, userId]);
+
 describe('GET / (환영 응답)', () => {
   it('환영 메시지를 200으로 응답한다', async () => {
     const res = await request(app).get('/');
@@ -133,11 +137,8 @@ describe('GET /orders (페이지네이션)', () => {
     const u = await createTestUser(user.email);
     token = u.token;
 
-    // 포인트 충전 후 주문 3개 생성 (페이지 나뉘는 걸 보려면 여러 건 필요)
-    await request(app)
-      .post('/points/charge')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ amount: 100000 });
+    // 주문 3개 생성 (페이지 나뉘는 걸 보려면 여러 건 필요)
+    await setPoints(u.userId, 100000);
 
     for (let i = 0; i < 3; i++) {
       await request(app)
@@ -192,10 +193,7 @@ describe('GET /orders/:id (IDOR 방어 주문 조회)', () => {
     tokenA = a.token;
     tokenB = b.token;
 
-    await request(app)
-      .post('/points/charge')
-      .set('Authorization', `Bearer ${tokenA}`)
-      .send({ amount: 100000 });
+    await setPoints(a.userId, 100000);
 
     const orderRes = await request(app)
       .post('/orders')
@@ -236,10 +234,7 @@ describe('DELETE /orders/:id (주문 취소, 환불)', () => {
     const u = await createTestUser(user.email);
     token = u.token;
 
-    await request(app)
-      .post('/points/charge')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ amount: 100000 });
+    await setPoints(u.userId, 100000);
 
     const orderRes = await request(app)
       .post('/orders')
@@ -285,14 +280,28 @@ describe('POST /points/charge (충전 상한 검증)', () => {
     expect(res.status).toBe(400);
   });
 
-  it('상한 경계값(200만)은 정상 충전된다 (200)', async () => {
+  it('최소 금액(1,000원)보다 적으면 400', async () => {
+    const res = await request(app)
+      .post('/points/charge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount: 999 });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('상한 경계값(200만)은 충전 결제가 만들어진다 (201)', async () => {
     const res = await request(app)
       .post('/points/charge')
       .set('Authorization', `Bearer ${token}`)
       .send({ amount: 2000000 });
 
-    expect(res.status).toBe(200);
-    expect(res.body.points).toBe(2000000);
+    expect(res.status).toBe(201);
+    expect(res.body.amount).toBe(2000000);
+  });
+
+  it('충전을 시작하기만 하면 포인트는 들어오지 않는다', async () => {
+    const res = await request(app).get('/me').set('Authorization', `Bearer ${token}`);
+    expect(res.body.user.points).toBe(0);
   });
 });
 
@@ -349,8 +358,8 @@ describe('POST /points/charge (누적 보유 한도)', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ amount: 500000 });
 
-    expect(res.status).toBe(200);
-    expect(res.body.points).toBe(2000000);
+    expect(res.status).toBe(201);
+    expect(res.body.amount).toBe(500000);
   });
 });
 

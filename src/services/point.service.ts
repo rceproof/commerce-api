@@ -1,17 +1,25 @@
+import { randomUUID } from 'crypto';
 import * as pointRepository from '../repositories/point.repository';
+import * as paymentRepository from '../repositories/payment.repository';
 import { NotFoundError, ConflictError, BadRequestError } from '../errors/AppError';
 
-// 포인트 충전 — 한도 체크는 repository SQL에서 원자적으로 처리
-export async function chargePoints(userId: number, amount: number): Promise<number> {
-  const points = await pointRepository.chargePoints(userId, amount);
-  if (points !== null) return points;
+const POINT_LIMIT = 2_000_000; // 보유 한도
 
-  // 0건: 유저 없음(404) vs 한도 초과(409) 구분
-  const exists = await pointRepository.userExists(userId);
-  if (!exists) {
+// 충전하면 보유 한도를 넘는지 검사 — 카드 결제 전에 막아야 돈만 나가는 일이 없음
+export function assertWithinLimit(points: number, amount: number): void {
+  if (points + amount > POINT_LIMIT) {
+    throw new ConflictError('포인트는 200만까지만 보유할 수 있습니다');
+  }
+}
+
+// 포인트 충전 시작 — 토스에 넘길 결제만 만듦. 포인트는 결제가 승인된 뒤에 지급
+export async function startCharge(userId: number, amount: number) {
+  const points = await pointRepository.findPoints(userId);
+  if (points === null) {
     throw new NotFoundError('사용자를 찾을 수 없습니다');
   }
-  throw new ConflictError('충전 후 보유 한도(200만)를 초과했습니다');
+  assertWithinLimit(points, amount);
+  return paymentRepository.createChargeReady(userId, randomUUID(), amount);
 }
 
 // 포인트 사용 — 잔액 부족 시 400

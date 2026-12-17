@@ -10,7 +10,8 @@ const router = Router();
  * @swagger
  * /points/charge:
  *  post:
- *    summary: 포인트 충전
+ *    summary: 포인트 충전 시작 (카드 결제)
+ *    description: "충전할 결제를 만들고 토스 주문번호를 발급합니다. 포인트는 카드 결제가 승인된 뒤(POST /payments/confirm)에 지급됩니다. 전체 플로우는 [결제 데모](/checkout.html)에서 테스트하세요."
  *    tags: [포인트]
  *    security:
  *      - bearerAuth: []
@@ -24,30 +25,32 @@ const router = Router();
  *            properties:
  *              amount:
  *                type: integer
+ *                minimum: 1000
+ *                maximum: 2000000
  *                example: 100000
  *    responses:
- *      200:
- *        description: 충전 성공 (잔액 반환)
+ *      201:
+ *        description: 충전 결제 생성 (order_uid, amount 반환 - 프론트엔드 토스 SDK로 전달)
  *      400:
- *        description: 입력값 검증 실패
+ *        description: 입력값 검증 실패 (1,000 ~ 200만)
  *      401:
  *        description: 토큰 없음
  *      403:
  *        description: 토큰 검증 실패
+ *      409:
+ *        description: 충전하면 보유 한도(200만) 초과
  */
 router.post(
   '/points/charge',
   authenticateToken,
-  // 1 이상 200만 이하 정수 (1회 과도 입력·오버플로우 방어, 보유 한도 누적 검사는 SQL에서)
-  intField('amount', 2000000, 'amount는 1 이상 200만 이하의 정수여야 합니다'),
+  intField('amount', 2000000, '충전 금액은 1,000원 이상 200만 원 이하의 정수여야 합니다', 1000),
   asyncHandler(async (req, res) => {
     const errors = checkInput(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({ errors: errors.array() });
     }
-    const { amount } = req.body;
-    const points = await pointService.chargePoints(req.user.userId, amount);
-    res.json({ points });
+    const payment = await pointService.startCharge(req.user.userId, req.body.amount);
+    res.status(201).json(payment);
   }),
 );
 

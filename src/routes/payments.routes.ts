@@ -54,7 +54,7 @@ router.post(
  * @swagger
  * /payments/confirm:
  *  post:
- *    summary: 결제 승인 (금액 대조 + 토스 최종 승인)
+ *    summary: 결제 승인 (주문 결제·포인트 충전 공용, 금액 대조 + 토스 최종 승인)
  *    description: "paymentKey는 토스 결제창에서 발급되어 Swagger로는 직접 성공 호출이 불가합니다. 전체 플로우는 [결제 데모](/checkout.html)에서 테스트하세요. (금액 대조·멱등성 방어는 서버에서 강제됩니다)"
  *    tags: [결제]
  *    security:
@@ -76,13 +76,13 @@ router.post(
  *                type: integer
  *    responses:
  *      200:
- *        description: 결제 승인 성공
+ *        description: 결제 승인 성공 (포인트 충전이면 points = 충전 후 잔액)
  *      400:
  *        description: 입력 검증 실패 또는 금액 불일치
  *      404:
  *        description: 결제 정보 없음
  *      409:
- *        description: 이미 처리된 결제
+ *        description: 이미 처리된 결제 또는 포인트 보유 한도 초과
  *      502:
  *        description: 토스 승인 거부
  */

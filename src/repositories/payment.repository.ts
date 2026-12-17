@@ -36,6 +36,15 @@ export async function createReady(orderId: number, orderUid: string, amount: num
   return result.rows[0];
 }
 
+// 포인트 충전 결제 READY 행 생성 (주문 없이 충전받을 회원만 기록)
+export async function createChargeReady(userId: number, orderUid: string, amount: number) {
+  const result = await pool.query(
+    "INSERT INTO payments (charge_user_id, order_uid, amount, status) VALUES ($1, $2, $3, 'READY') RETURNING id, order_uid, amount, status",
+    [userId, orderUid, amount],
+  );
+  return result.rows[0];
+}
+
 // ── 결제 승인 (트랜잭션 내 실행) ──
 
 // 결제가 속한 주문 행 잠금 — 같은 주문의 결제가 여러 개여도 승인을 한 번에 하나씩만 처리
@@ -67,6 +76,19 @@ export async function lockPaymentByUid(
        JOIN orders o ON o.order_id = p.order_id
       WHERE p.order_uid = $1 AND o.user_id = $2
       FOR UPDATE OF p`,
+    [orderUid, userId],
+  );
+  return result.rows[0] ?? null;
+}
+
+// 포인트 충전 결제 행 조회 + 잠금 (IDOR: 본인 충전만)
+export async function lockChargeByUid(
+  client: PoolClient,
+  orderUid: string,
+  userId: number,
+): Promise<{ id: number; amount: number; status: string } | null> {
+  const result = await client.query(
+    'SELECT id, amount, status FROM payments WHERE order_uid = $1 AND charge_user_id = $2 FOR UPDATE',
     [orderUid, userId],
   );
   return result.rows[0] ?? null;
@@ -129,7 +151,7 @@ export async function markCanceled(client: PoolClient, paymentId: number): Promi
   await client.query("UPDATE payments SET status = 'CANCELED' WHERE id = $1", [paymentId]);
 }
 
-// ── 웹훅 (트랜잭션 불필요) ──
+// ── 웹훅 ──
 
 // 웹훅이 가리키는 결제 조회
 export async function findByUid(
@@ -153,20 +175,22 @@ export async function isCardNotExpected(orderUid: string): Promise<boolean> {
 }
 
 // 현재 상태가 from 중 하나일 때만 to로 변경 (검사와 변경을 UPDATE 한 번에 → 동시에 승인 중이어도 안전)
-// 변경했으면 true
+// 변경했으면 그 결제를 반환 (charge_user_id가 있으면 포인트 충전 결제), 아니면 null
 export async function changeStatus(
+  client: PoolClient,
   orderUid: string,
   from: string[],
   to: string,
   paymentKey: string,
-): Promise<boolean> {
-  const result = await pool.query(
+): Promise<{ amount: number; charge_user_id: number | null } | null> {
+  const result = await client.query(
     `UPDATE payments
         SET status = $1::varchar,
             payment_key = COALESCE(payment_key, $2),
             approved_at = CASE WHEN $1::varchar = 'DONE' THEN now() ELSE approved_at END
-      WHERE order_uid = $3 AND status = ANY($4)`,
+      WHERE order_uid = $3 AND status = ANY($4)
+      RETURNING amount, charge_user_id`,
     [to, paymentKey, orderUid, from],
   );
-  return result.rowCount === 1;
+  return result.rows[0] ?? null;
 }

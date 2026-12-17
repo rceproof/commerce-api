@@ -91,6 +91,11 @@ export async function lockActiveOrder(
   return result.rows[0] ?? null;
 }
 
+// 미결제 주문을 포인트 결제로 전환 (= 결제 완료. 이후 카드 결제는 시작·승인 모두 차단됨)
+export async function markPaidByPoints(client: PoolClient, orderId: number): Promise<void> {
+  await client.query("UPDATE orders SET payment_method = 'point' WHERE order_id = $1", [orderId]);
+}
+
 // 주문 취소 (soft delete)
 export async function markCancelled(client: PoolClient, orderId: number): Promise<void> {
   await client.query("UPDATE orders SET status = 'cancelled' WHERE order_id = $1", [orderId]);

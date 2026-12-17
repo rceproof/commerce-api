@@ -83,6 +83,56 @@ export async function createOrder(
   }
 }
 
+// 미결제 주문을 포인트로 결제 — 차감과 결제 수단 변경을 한 트랜잭션으로. 남은 포인트 반환
+// 주문 행을 먼저 잠가 카드 승인·주문 취소와 한 번에 하나씩만 처리 (두 수단으로 동시에 결제되지 않음)
+export async function payWithPoints(
+  orderId: number,
+  userId: number,
+): Promise<{ paid: number; points: number }> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    try {
+      const order = await orderRepository.lockActiveOrder(client, orderId, userId);
+      if (!order) {
+        throw new NotFoundError('결제할 주문을 찾을 수 없습니다');
+      }
+      if (order.payment_method === 'point') {
+        throw new ConflictError('이미 결제가 완료된 주문입니다');
+      }
+      // 카드로 이미 결제됐거나, 승인 결과를 몰랐지만 조회해보니 승인된 주문이면 거부
+      for (const payment of await paymentRepository.findRefundTargets(client, orderId)) {
+        if (
+          payment.status === 'DONE' ||
+          !payment.payment_key ||
+          (await wasApproved(payment, payment.payment_key, CARD_PENDING_MESSAGE))
+        ) {
+          throw new ConflictError('이미 카드로 결제한 주문입니다');
+        }
+      }
+
+      const points = await orderRepository.lockUserPoints(client, userId);
+      if (points === null) {
+        throw new NotFoundError('사용자를 찾을 수 없습니다');
+      }
+      if (points < order.total) {
+        throw new BadRequestError('포인트가 부족합니다');
+      }
+      await orderRepository.deductPoints(client, userId, order.total);
+      await orderRepository.markPaidByPoints(client, orderId);
+
+      await client.query('COMMIT');
+      return { paid: order.total, points: points - order.total };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    }
+  } finally {
+    client.release();
+  }
+}
+
+const CARD_PENDING_MESSAGE = '카드 결제 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요';
 const REFUND_PENDING_MESSAGE = '환불 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요';
 
 // 주문의 카드 결제를 모두 환불. 환불한 카드 금액 반환 (카드 결제가 없으면 0)
@@ -95,7 +145,12 @@ async function refundCard(client: PoolClient, orderId: number): Promise<number> 
       throw new ConflictError('자동으로 환불할 수 없는 결제입니다. 고객센터로 문의해주세요');
     }
     // 승인 결과를 몰랐던 결제 → 실제로 승인됐을 때만 환불
-    if (payment.status === 'READY' && !(await wasApproved(payment, payment.payment_key))) continue;
+    if (
+      payment.status === 'READY' &&
+      !(await wasApproved(payment, payment.payment_key, REFUND_PENDING_MESSAGE))
+    ) {
+      continue;
+    }
 
     await cancelCardPayment(payment, payment.payment_key);
     await paymentRepository.markCanceled(client, payment.id);
@@ -105,16 +160,20 @@ async function refundCard(client: PoolClient, orderId: number): Promise<number> 
 }
 
 // 승인 결과를 몰랐던 결제가 토스에서는 승인됐는지 확인
-async function wasApproved(payment: RefundTarget, paymentKey: string): Promise<boolean> {
+async function wasApproved(
+  payment: RefundTarget,
+  paymentKey: string,
+  pendingMessage: string,
+): Promise<boolean> {
   const lookup = await tossClient.getPayment(paymentKey);
   if (!lookup.ok) {
     if (lookup.notFound) return false; // 토스에 없는 결제 = 승인된 적 없음
-    throw new PaymentPendingError(REFUND_PENDING_MESSAGE);
+    throw new PaymentPendingError(pendingMessage);
   }
   if (lookup.payment.orderId !== payment.order_uid) return false;
-  // 아직 승인 처리 중일 수 있음 → 끝날 때까지 취소 보류 (승인 안 되면 토스가 10분 뒤 만료 처리)
+  // 아직 승인 처리 중일 수 있음 → 끝날 때까지 보류 (승인 안 되면 토스가 10분 뒤 만료 처리)
   if (lookup.payment.status === 'IN_PROGRESS') {
-    throw new PaymentPendingError(REFUND_PENDING_MESSAGE);
+    throw new PaymentPendingError(pendingMessage);
   }
   return ['DONE', 'CANCELED', 'PARTIAL_CANCELED'].includes(lookup.payment.status);
 }

@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import * as userRepository from '../repositories/user.repository';
-import { UnauthorizedError } from '../errors/AppError';
+import { NotFoundError, UnauthorizedError } from '../errors/AppError';
 
 // 타이밍 공격 방어용 더미 해시: 없는 이메일 로그인 시에도 compare를 수행해
 // 응답 시간으로 계정 존재 여부가 노출되지 않게 함
@@ -11,6 +11,15 @@ const DUMMY_HASH = bcrypt.hashSync('dummy_password', 12);
 export async function signup(email: string, password: string) {
   const hashedPassword = await bcrypt.hash(password, 12);
   return userRepository.createUser(email, hashedPassword);
+}
+
+// 내 정보 (이메일·보유 포인트)
+export async function getProfile(userId: number) {
+  const user = await userRepository.findProfile(userId);
+  if (!user) {
+    throw new NotFoundError('사용자를 찾을 수 없습니다');
+  }
+  return user;
 }
 
 // 로그인 — 검증 성공 시 JWT 반환, 실패 시 401

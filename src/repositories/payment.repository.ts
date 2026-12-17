@@ -108,7 +108,7 @@ export interface RefundTarget {
   status: 'DONE' | 'READY';
 }
 
-// 환불을 확인할 카드 결제 — 완료된 결제 + 승인 결과를 몰랐던 결제(READY인데 결제 키가 있음)
+// 실제로 카드값이 나갔을 수 있는 결제 — 완료된 결제 + 승인 결과를 몰랐던 결제(READY인데 결제 키가 있음)
 export async function findRefundTargets(
   client: PoolClient,
   orderId: number,
@@ -141,12 +141,12 @@ export async function findByUid(
   return result.rows[0] ?? null;
 }
 
-// 결제가 속한 주문이 취소됐는지
-export async function isOrderCancelled(orderUid: string): Promise<boolean> {
+// 카드값이 나가면 안 되는 주문인지 (취소됐거나 이미 포인트로 결제함)
+export async function isCardNotExpected(orderUid: string): Promise<boolean> {
   const result = await pool.query(
     `SELECT 1 FROM orders o
        JOIN payments p ON p.order_id = o.order_id
-      WHERE p.order_uid = $1 AND o.status = 'cancelled'`,
+      WHERE p.order_uid = $1 AND (o.status = 'cancelled' OR o.payment_method = 'point')`,
     [orderUid],
   );
   return result.rows.length > 0;

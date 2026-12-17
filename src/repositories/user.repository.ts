@@ -18,6 +18,16 @@ export async function createUser(email: string, hashedPassword: string) {
   return result.rows[0];
 }
 
+// 내 정보 (없으면 null) — 비밀번호는 조회하지 않음
+export async function findProfile(
+  userId: number,
+): Promise<{ userId: number; email: string; points: number } | null> {
+  const result = await pool.query('SELECT id AS "userId", email, points FROM users WHERE id = $1', [
+    userId,
+  ]);
+  return result.rows[0] ?? null;
+}
+
 // 이메일로 유저 조회 (없으면 null) — 로그인 검증용(password 포함)
 export async function findByEmail(email: string): Promise<User | null> {
   const result = await pool.query('SELECT * FROM users WHERE email = $1', [email]);

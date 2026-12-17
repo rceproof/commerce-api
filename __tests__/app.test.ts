@@ -296,6 +296,18 @@ describe('POST /points/charge (충전 상한 검증)', () => {
   });
 });
 
+describe('GET /me (내 정보)', () => {
+  it('회원번호·이메일·포인트만 반환하고 비밀번호는 내보내지 않는다', async () => {
+    const { userId, token } = await createTestUser('me@example.com');
+    await pool.query('UPDATE users SET points = 7000 WHERE id = $1', [userId]);
+
+    const res = await request(app).get('/me').set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ user: { userId, email: 'me@example.com', points: 7000 } });
+  });
+});
+
 describe('본문 크기 제한 (413)', () => {
   it('10kb를 초과하는 본문은 413으로 거부한다', async () => {
     const bigPayload = { data: 'x'.repeat(11 * 1024) }; // 약 11KB

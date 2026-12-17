@@ -797,6 +797,139 @@ describe('POST /orders (결제 수단은 포인트와 카드 중 하나)', () =>
   });
 });
 
+describe('POST /orders/:id/point-payment (미결제 주문을 포인트로 결제)', () => {
+  const mockedLookup = jest.mocked(tossClient.getPayment);
+  let token: string;
+  let userId: number;
+
+  const payWithPoints = (orderId: number, as = token) =>
+    request(app).post(`/orders/${orderId}/point-payment`).set('Authorization', `Bearer ${as}`);
+
+  const confirm = (orderUid: string, amount: number) =>
+    request(app)
+      .post('/payments/confirm')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ paymentKey: randomUUID(), orderId: orderUid, amount });
+
+  const setPoints = (points: number) =>
+    pool.query('UPDATE users SET points = $1 WHERE id = $2', [points, userId]);
+
+  const getPoints = async () => {
+    const { rows } = await pool.query('SELECT points FROM users WHERE id = $1', [userId]);
+    return rows[0].points as number;
+  };
+
+  const getMethod = async (orderId: number) => {
+    const { rows } = await pool.query('SELECT payment_method FROM orders WHERE order_id = $1', [
+      orderId,
+    ]);
+    return rows[0].payment_method as string;
+  };
+
+  // 미결제 주문 + 시작만 해둔 카드 결제 (마우스 25000)
+  const createUnpaid = async () => {
+    const { orderUid, amount } = await createReadyPayment(token);
+    const { rows } = await pool.query('SELECT order_id FROM payments WHERE order_uid = $1', [
+      orderUid,
+    ]);
+    return { orderId: rows[0].order_id as number, orderUid, amount };
+  };
+
+  beforeAll(async () => {
+    const u = await createTestUser('point-payment@example.com');
+    token = u.token;
+    userId = u.userId;
+  });
+
+  beforeEach(() => {
+    mockedConfirm.mockReset();
+    mockedLookup.mockReset();
+  });
+
+  it('포인트 차감 + 결제 완료, 먼저 시작해둔 카드 결제는 승인 안 됨 → 409', async () => {
+    const { orderId, orderUid, amount } = await createUnpaid();
+    await setPoints(30000);
+
+    const res = await payWithPoints(orderId);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ paid: 25000, points: 5000 });
+    expect(await getPoints()).toBe(5000);
+    expect(await getMethod(orderId)).toBe('point');
+    expect((await confirm(orderUid, amount)).status).toBe(409);
+    expect(mockedConfirm).not.toHaveBeenCalled();
+  });
+
+  it('포인트 부족 → 400, 포인트·주문 그대로', async () => {
+    const { orderId } = await createUnpaid();
+    await setPoints(24999);
+
+    expect((await payWithPoints(orderId)).status).toBe(400);
+    expect(await getPoints()).toBe(24999);
+    expect(await getMethod(orderId)).toBe('card');
+  });
+
+  it('동시에 두 번 결제 → 한 번만 차감', async () => {
+    const { orderId } = await createUnpaid();
+    await setPoints(100000);
+
+    const results = await Promise.all([payWithPoints(orderId), payWithPoints(orderId)]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await getPoints()).toBe(75000);
+  });
+
+  it('카드 승인과 포인트 결제가 동시에 → 하나로만 결제', async () => {
+    const { orderId, orderUid, amount } = await createUnpaid();
+    await setPoints(25000);
+    mockedConfirm.mockResolvedValue({ ok: true, data: {} });
+
+    const [card, point] = await Promise.all([confirm(orderUid, amount), payWithPoints(orderId)]);
+
+    expect([card.status, point.status].sort()).toEqual([200, 409]);
+    expect(await getPoints()).toBe(point.status === 200 ? 0 : 25000);
+    expect(mockedConfirm).toHaveBeenCalledTimes(card.status === 200 ? 1 : 0);
+  });
+
+  it('이미 카드로 결제한 주문 → 409, 포인트 그대로', async () => {
+    const { orderId, orderUid, amount } = await createUnpaid();
+    await setPoints(25000);
+    mockedConfirm.mockResolvedValue({ ok: true, data: {} });
+    await confirm(orderUid, amount);
+
+    expect((await payWithPoints(orderId)).status).toBe(409);
+    expect(await getPoints()).toBe(25000);
+  });
+
+  it('카드 승인 결과를 모르는 주문 → 조회 실패면 503, 승인됐으면 409, 만료됐으면 포인트 결제 가능', async () => {
+    const { orderId, orderUid, amount } = await createUnpaid();
+    await setPoints(25000);
+    mockedConfirm.mockResolvedValue({ ok: false, unknown: true, message: 'TimeoutError' });
+    mockedLookup.mockResolvedValue({ ok: false, message: 'TimeoutError' });
+    await confirm(orderUid, amount); // 결과 불명 → 결제 키만 저장
+
+    expect((await payWithPoints(orderId)).status).toBe(503);
+
+    const payment = { orderId: orderUid, totalAmount: amount };
+    mockedLookup.mockResolvedValue({ ok: true, payment: { ...payment, status: 'DONE' } });
+    expect((await payWithPoints(orderId)).status).toBe(409);
+    expect(await getPoints()).toBe(25000);
+
+    mockedLookup.mockResolvedValue({ ok: true, payment: { ...payment, status: 'EXPIRED' } });
+    expect((await payWithPoints(orderId)).status).toBe(200);
+    expect(await getPoints()).toBe(0);
+  });
+
+  it('남의 주문·취소된 주문 → 404', async () => {
+    const { orderId } = await createUnpaid();
+    const other = await createTestUser('point-payment-other@example.com');
+    expect((await payWithPoints(orderId, other.token)).status).toBe(404);
+
+    await request(app).delete(`/orders/${orderId}`).set('Authorization', `Bearer ${token}`);
+    expect((await payWithPoints(orderId)).status).toBe(404);
+  });
+});
+
 describe('tossClient (fetch 대역으로 실제 모듈 검증)', () => {
   const real = jest.requireActual<typeof tossClient>('../src/tossClient');
   const params = { paymentKey: 'pk_test', orderId: 'order-uid-1', amount: 25000 };
@@ -818,9 +951,7 @@ describe('tossClient (fetch 대역으로 실제 모듈 검증)', () => {
     await real.confirmPayment(params);
 
     const init = fetchSpy.mock.calls[0][1]!;
-    expect((init.headers as Record<string, string>)['Idempotency-Key']).toBe(
-      'confirm-order-uid-1',
-    );
+    expect((init.headers as Record<string, string>)['Idempotency-Key']).toBe('confirm-order-uid-1');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -851,7 +982,10 @@ describe('tossClient (fetch 대역으로 실제 모듈 검증)', () => {
     fetchSpy
       .mockResolvedValueOnce(jsonResponse(200, { status: 'CANCELED' }))
       .mockResolvedValueOnce(
-        jsonResponse(400, { code: 'ALREADY_CANCELED_PAYMENT', message: '이미 취소된 결제 입니다.' }),
+        jsonResponse(400, {
+          code: 'ALREADY_CANCELED_PAYMENT',
+          message: '이미 취소된 결제 입니다.',
+        }),
       );
 
     expect(await real.cancelPayment('pk_test', '고객 주문 취소')).toEqual({ ok: true });

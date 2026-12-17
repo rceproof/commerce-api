@@ -174,8 +174,8 @@ export async function handleTossWebhook(
   const { to, from } = transition;
   if (await paymentRepository.changeStatus(orderId, from, to, paymentKey)) {
     logger.info({ orderId, from: payment.status, to }, '웹훅으로 결제 상태 변경');
-    if (to === 'DONE' && (await paymentRepository.isOrderCancelled(orderId))) {
-      logger.error({ orderId }, '취소된 주문의 결제가 승인됨 → 수동 환불 필요');
+    if (to === 'DONE' && (await paymentRepository.isCardNotExpected(orderId))) {
+      logger.error({ orderId }, '취소됐거나 포인트로 낸 주문의 카드 결제가 승인됨 → 수동 환불 필요');
     }
   } else {
     logger.warn({ orderId, current: payment.status, toss: status }, '허용되지 않은 상태 변경 → 무시');

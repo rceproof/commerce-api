@@ -117,14 +117,20 @@ router.post(
  *      - bearerAuth: []
  *    responses:
  *      200:
- *        description: 사용자 정보 반환
+ *        description: 회원번호(userId)·이메일·보유 포인트 반환
  *      401:
  *        description: 토큰 없음
  *      403:
  *        description: 토큰 검증 실패
+ *      404:
+ *        description: 사용자 없음
  */
-router.get('/me', authenticateToken, (req, res) => {
-  res.json({ user: req.user });
-});
+router.get(
+  '/me',
+  authenticateToken,
+  asyncHandler(async (req, res) => {
+    res.json({ user: await authService.getProfile(req.user.userId) });
+  }),
+);
 
 export default router;

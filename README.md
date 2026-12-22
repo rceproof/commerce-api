@@ -96,7 +96,7 @@ flowchart TD
 
 - **의존 방향 단방향** — repository는 `req`/`res`를 모르고, service는 `express`를 모름 → service를 HTTP 없이 순수 함수 단위로 테스트·재사용 가능
 - **트랜잭션 경계 = service** — "포인트 차감 + 주문 생성"처럼 한 단위로 성공/실패해야 하는 규칙을 service가 소유. repository의 읽기 함수는 `pool`, 트랜잭션 함수는 `client`(PoolClient)를 주입받아 구분
-- **에러 처리 중앙화** — service가 `throw`한 도메인 에러(`AppError` 계열: 400/401/404/409/502)를 `asyncHandler`가 받아 **중앙 에러 미들웨어** 한 곳에서 상태코드로 매핑. 라우트마다 `try/catch`가 반복되던 것을 제거
+- **에러 처리 중앙화** — service가 `throw`한 도메인 에러(`AppError` 계열: 400/401/404/409/502/503)를 `asyncHandler`가 받아 **중앙 에러 미들웨어** 한 곳에서 상태코드로 매핑. 라우트마다 `try/catch`가 반복되던 것을 제거
 
 ```text
 src/
@@ -106,7 +106,7 @@ src/
 ├─ services/           비즈니스 로직 + 트랜잭션
 ├─ repositories/       SQL 접근
 ├─ middleware/         auth · asyncHandler · errorHandler · rateLimiters · 요청 로깅(pino-http)
-├─ errors/             AppError 및 도메인 에러(BadRequest·NotFound·Conflict·Unauthorized·PaymentGateway)
+├─ errors/             AppError 및 도메인 에러(BadRequest·NotFound·Conflict·Unauthorized·PaymentGateway·PaymentPending)
 ├─ storage/            StorageService (로컬↔S3 추상화)
 ├─ logger.ts           pino 로거 (구조화 로깅)
 └─ db.ts · tossClient.ts · tossWebhook.ts · upload.ts · utils/
@@ -153,12 +153,12 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 - [x] 접근 통제 (IDOR 방어 — userId + orderId 검증)
 - [x] SQL 인젝션 방어 (파라미터화 쿼리)
 - [x] 목록 페이지네이션 (`GET /orders`)
-- [x] 레이어링 아키텍처 (routes / service / repository 3계층 분리)
+- [x] 레이어링 아키텍처 (routes / services / repositories 3계층 분리)
 - [x] 커스텀 에러 + 중앙 에러 미들웨어 (도메인 에러 → 상태코드 매핑 일원화)
 - [x] 구조화 로깅 (pino — 요청별 req_id·method·status·userId JSON 로그, 토큰 redact)
 - [x] 의존성 취약점 관리 (npm audit, Dependabot)
 - [x] 배포 (Docker, AWS EC2)
-- [x] HTTPS/TLS (도메인 연결, Let's Encrypt 인증서, nginx TLS 종료, 80→443 리다이렉트, HSTS, 인증서 자동갱신)
+- [x] HTTPS/TLS (도메인 연결, Let's Encrypt 인증서, nginx TLS 종료, 80→443 리다이렉트, HSTS, 인증서 자동 갱신)
 - [x] 배포 이미지 하드닝 (API 문서 노출 토글, 비권한 실행, 이미지 경량화)
 - [x] 부하 테스트 (k6 — /orders ~2,300 RPS, 한계점·병목 분석)
 - [x] 통합 테스트 (Jest — 인증·IDOR·트랜잭션·결제 동시성·입력 검증·webhook·업로드 시나리오 104건)
@@ -289,12 +289,12 @@ npm run dev     # 개발 실행 (ts-node, 빌드 없이 바로)
 | ------------- | ---------------------------------------------------------------------------- |
 | 위조 webhook  | `TOSS_WEBHOOK_SECRET`으로 **HMAC-SHA256 서명 검증** — 비밀키 없으면 위조 불가 |
 | 재전송 공격   | 전송시각이 **5분 이내**인지 확인 — 가로챈 webhook 재전송 차단                 |
-| timing attack | `crypto.timingSafeEqual` **상수시간 비교** — 응답시간으로 서명 유추 차단      |
+| timing attack | `crypto.timingSafeEqual` **상수 시간 비교** — 응답 시간으로 서명 유추 차단      |
 | 늦게 온 알림  | 결제 조회 API로 **현재 상태·주문번호·금액 확인** 후 반영                      |
 | 상태 되돌리기 | 허용된 방향으로만 변경(`READY → DONE/FAILED/CANCELED`, `DONE → CANCELED`) — 취소된 결제는 되살아나지 않음 |
 
 - 서명 검증 실패 → `401`, 결제 조회 실패 → `503`(토스가 나중에 다시 전송), 성공 → `200`. 토스가 응답을 10초까지 기다리므로 조회 타임아웃은 5초
-- 서명 검증은 자체 서명으로 **유닛 테스트 6건**(위조·재전송·변조·헤더누락), 상태 반영은 통합 테스트 7건(늦은 알림·금액 불일치·만료·취소·조회 실패)
+- 서명 검증은 자체 서명으로 **유닛 테스트 6건**(위조·재전송·변조·헤더 누락), 상태 반영은 통합 테스트 7건(늦은 알림·금액 불일치·만료·취소·조회 실패)
 
 ### 트레이드오프
 
@@ -338,7 +338,7 @@ Jest + Supertest + ts-jest 기반 테스트 **104건**. 기능뿐 아니라 **�
 ### 전략
 
 - **셋업은 팩토리, 검증은 실제 엔드포인트** — `createTestUser`가 SQL로 유저를 직접 생성(엔드포인트 우회 → 빠르고 격리, rate limiter 누적 무관). 실제 검증 대상은 실제 HTTP 엔드포인트로 호출.
-- **테스트 환경 rate limiter 제어** — `skip`을 서버측 환경변수로만 게이트(`NODE_ENV==='test'`), 요청 변조로는 못 끔. 평소엔 skip, limiter 전용 테스트만 opt-in해 429를 검증.
+- **테스트 환경 rate limiter 제어** — `skip`을 서버 측 환경변수로만 게이트(`NODE_ENV==='test'`), 요청 변조로는 못 끔. 평소엔 skip, limiter 전용 테스트만 opt-in해 429를 검증.
 
 ```bash
 npm test

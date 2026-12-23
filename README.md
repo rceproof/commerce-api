@@ -114,19 +114,18 @@ src/
 
 ## 기술 스택
 
-- TypeScript
-- Node.js
-- Express
-- PostgreSQL
-
-## 개발 환경
-
-- 런타임: Node.js (Express)
-- 데이터베이스: PostgreSQL
-- API 테스트: Postman
-- 버전 관리: Git / GitHub
-- 배포: Docker, AWS EC2
-- 의존성 보안: npm audit, Dependabot
+| 분야 | 사용 기술 |
+| --- | --- |
+| 언어 · 런타임 | TypeScript, Node.js 22 |
+| 웹 프레임워크 | Express 5, express-validator, express-rate-limit |
+| 데이터베이스 | PostgreSQL 16, pg, node-pg-migrate(마이그레이션) |
+| 인증 | JWT(jsonwebtoken), bcrypt |
+| 결제 | 토스페이먼츠 결제 위젯 · 결제 API |
+| 파일 업로드 | multer, sharp, AWS S3 |
+| 로깅 · 문서 | pino, pino-http, Swagger(swagger-jsdoc, swagger-ui-express) |
+| 테스트 | Jest, Supertest, ts-jest, k6(부하 테스트), Postman |
+| 배포 · 인프라 | Docker Compose, AWS EC2, nginx, Let's Encrypt(certbot) |
+| CI · 보안 | GitHub Actions, npm audit, Dependabot |
 
 ## 실행 방법
 
